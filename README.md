@@ -23,6 +23,34 @@ NPU 推理管理平台，面向模型资产管理、模型转换与压缩、NPU 
 - Agent 意图识别、工具调用、风险确认和执行链路追踪
 - MySQL 业务数据持久化与 Redis 会话管理
 
+## 系统架构
+
+```mermaid
+flowchart LR
+    U[用户] --> FE[Vue 3 前端\nElement Plus + Axios]
+    FE --> API[Spring Boot REST API\n端口 8080]
+
+    API --> AUTH[认证与权限\nJWT + 登录拦截器]
+    API --> BIZ[业务服务层\n模型 / 版本 / 任务 / 文档]
+    API --> AGENT[Agent 编排层\n意图识别 → 参数抽取 → 工具选择]
+
+    AGENT --> TOOLS[Agent 工具层\n查询 / 转换 / 部署 / 推理 / 分析]
+    TOOLS --> BIZ
+    AGENT --> TRACE[Trace 与风险确认\n工具日志 / 任务状态 / 人工确认]
+
+    BIZ --> MYSQL[(MySQL\n业务数据与任务记录)]
+    AUTH --> REDIS[(Redis\n会话 / 黑名单 / 缓存)]
+    AGENT --> LLM[LLM 服务\n意图理解与回答生成]
+    BIZ --> RAG[RAG 知识库\n文档解析 / 向量检索]
+    RAG --> LLM
+
+    TOOLS --> SSH[SSH / 远程命令]
+    SSH --> NPU[NPU 目标板\n模型文件 / ELF / 推理程序]
+    NPU -->|推理结果 JSON| TOOLS
+```
+
+核心调用链是：用户请求先到达后端 API，Agent 编排层根据意图选择白名单工具，工具通过业务服务访问数据库或调用 NPU 目标板，最后由 Agent 汇总结构化结果并返回给前端。部署、删除等高风险操作会经过风险校验和人工确认，并记录完整执行链路。
+
 ## 技术栈
 
 - 后端：Java 17、Spring Boot 3、MyBatis-Plus、MySQL、Redis
