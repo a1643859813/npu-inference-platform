@@ -1,0 +1,99 @@
+server:
+  port: 8080
+
+spring:
+  mvc:
+    pathmatch:
+      matching-strategy: ant_path_matcher
+  servlet:
+    multipart:
+      max-file-size: ${MAX_FILE_SIZE:50MB}
+      max-request-size: ${MAX_REQUEST_SIZE:500MB}
+  datasource:
+    url: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:springboot_demo}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
+    username: ${MYSQL_USER:modelforge}
+    password: ${MYSQL_PASSWORD:password}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  data:
+    redis:
+      host: redis
+      port: ${REDIS_PORT:6379}
+      database: ${REDIS_DATABASE:0}
+      timeout: 3000ms
+  ai:
+    openai:
+      api-key: ${OPENAI_API_KEY:}
+      base-url: ${OPENAI_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      chat:
+        completions-path: /chat/completions
+        options:
+          model: ${OPENAI_CHAT_MODEL:qwen-plus}
+      embedding:
+        embeddings-path: /embeddings
+        options:
+          model: ${OPENAI_EMBEDDING_MODEL:text-embedding-v4}
+
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+
+ai:
+  deepseek:
+    base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+    api-key: ${DEEPSEEK_API_KEY:}
+    model: ${DEEPSEEK_MODEL:deepseek-chat}
+
+springdoc:
+  swagger-ui:
+    enabled: ${SWAGGER_UI_ENABLED:false}
+  api-docs:
+    enabled: ${SWAGGER_API_DOCS_ENABLED:false}
+
+npu:
+  remote:
+    host: ${NPU_HOST:your-board-ip}
+    port: ${NPU_PORT:22}
+    username: ${NPU_USERNAME:root}
+    password: ${NPU_PASSWORD:your-password}
+    remote-work-dir: ${NPU_REMOTE_WORK_DIR:/root}
+    remote-input-dir: ${NPU_REMOTE_INPUT_DIR:/root}
+    remote-output-dir: ${NPU_REMOTE_OUTPUT_DIR:/root}
+    env-command: "export LD_LIBRARY_PATH=/usr/share/drivers/nna:$LD_LIBRARY_PATH"
+    chmod-command: "chmod a+x main_sar_json.elf main_sar_batch_json.elf"
+    infer-command-template: "./main_sar_json.elf {model} {input} {output}"
+    batch-elf-name: main_sar_batch_json.elf
+    batch-infer-command-template: "./main_sar_batch_json.elf {model} {inputDir} {outputJson}"
+    output-file: out.json
+    local-temp-dir: /app/npu-temp
+    runtime-assets-dir: /app/npu-assets
+    runtime-files:
+      - main_sar_json.elf
+      - main_sar_batch_json.elf
+    always-upload-runtime-assets: ${NPU_ALWAYS_UPLOAD_RUNTIME_ASSETS:true}
+    timeout-seconds: ${NPU_TIMEOUT_SECONDS:300}
+  manual:
+    result-dir: /app/npu-results
+
+model:
+  storage-dir: /app/model-files
+  conversion:
+    work-dir: /app/conversion-work
+    timeout-seconds: ${MODEL_CONVERSION_TIMEOUT_SECONDS:600}
+    pth-to-onnx-command-template: ${PTH_TO_ONNX_COMMAND_TEMPLATE:python /app/scripts/export_resnet18_onnx.py --input {input} --output {output}}
+    onnx-to-hxnn-command-template: ${ONNX_TO_HXNN_COMMAND_TEMPLATE:python /app/scripts/convert_onnx_to_hxnn.py --input {input} --output {output}}
+
+agent:
+  enabled: ${AGENT_ENABLED:true}
+  trace-enabled: ${AGENT_TRACE_ENABLED:true}
+  max-tool-result-length: ${AGENT_MAX_TOOL_RESULT_LENGTH:8000}
+  readonly-mode: ${AGENT_READONLY_MODE:true}
+
+deployment-readiness:
+  enabled: ${DEPLOYMENT_READINESS_ENABLED:true}
+  min-success-rate: ${DEPLOYMENT_READINESS_MIN_SUCCESS_RATE:0.95}
+  max-avg-latency-ms: ${DEPLOYMENT_READINESS_MAX_AVG_LATENCY_MS:20}
+  min-avg-confidence: ${DEPLOYMENT_READINESS_MIN_AVG_CONFIDENCE:0.80}
+  max-accuracy-drop: ${DEPLOYMENT_READINESS_MAX_ACCURACY_DROP:0.03}
+  require-hxnn-version: ${DEPLOYMENT_READINESS_REQUIRE_HXNN_VERSION:true}
+  require-successful-batch-inference: ${DEPLOYMENT_READINESS_REQUIRE_SUCCESSFUL_BATCH_INFERENCE:true}
+  require-successful-deployment-task: ${DEPLOYMENT_READINESS_REQUIRE_SUCCESSFUL_DEPLOYMENT_TASK:false}

@@ -1,0 +1,38 @@
+# Java backend build output and local runtime files
+demo/target/
+demo/.mvn/
+demo/.m2/
+demo/.idea/
+demo/*.log
+demo/docker-data/
+demo/mysql-data/
+demo/redis-data/
+demo/.env
+demo/application.yml
+demo/*.pth
+demo/*.onnx
+demo/*.hxnn
+demo/*.elf
+demo/model-files/
+demo/npu-assets/
+demo/npu-temp/
+demo/conversion-work/
+demo/dataset/
+demo/runtime/
+
+# Frontend dependencies and build output
+demo-frontend/node_modules/
+demo-frontend/dist/
+demo-frontend/.env
+demo-frontend/.env.*
+demo-frontend/*.log
+
+# IDE and local files
+.idea/
+*.iml
+.vscode/
+*.swp
+
+# OS files
+Thumbs.db
+Desktop.ini

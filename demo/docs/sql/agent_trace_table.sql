@@ -1,0 +1,23 @@
+CREATE TABLE IF NOT EXISTS agent_trace (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT 'Agent Trace ID',
+    trace_id VARCHAR(64) NULL COMMENT '兼容旧版 Trace UUID',
+    user_id BIGINT NOT NULL COMMENT '用户ID',
+    conversation_id VARCHAR(100) COMMENT '会话ID',
+    user_question TEXT COMMENT '兼容旧版用户问题',
+    user_message TEXT COMMENT '用户消息',
+    intent VARCHAR(100) COMMENT '识别意图',
+    slots TEXT COMMENT '提取参数JSON',
+    tool_name VARCHAR(100) COMMENT '工具名称',
+    tool_args TEXT COMMENT '工具参数JSON',
+    tool_result TEXT COMMENT '工具结果摘要',
+    final_answer TEXT COMMENT '最终回答',
+    status VARCHAR(50) COMMENT '状态：SUCCESS/FAILED',
+    error_message TEXT COMMENT '错误信息',
+    total_latency_ms BIGINT COMMENT '兼容旧版总耗时ms',
+    latency_ms BIGINT COMMENT '耗时ms',
+    created_time DATETIME NOT NULL COMMENT '创建时间',
+    finished_time DATETIME NULL COMMENT '兼容旧版完成时间',
+    INDEX idx_agent_trace_user_id (user_id),
+    INDEX idx_agent_trace_created_time (created_time),
+    INDEX idx_agent_trace_trace_id (trace_id)
+);
