@@ -1,31 +1,31 @@
 # Java backend build output and local runtime files
-demo/target/
-demo/.mvn/
-demo/.m2/
-demo/.idea/
-demo/*.log
-demo/docker-data/
-demo/mysql-data/
-demo/redis-data/
-demo/.env
-demo/application.yml
-demo/*.pth
-demo/*.onnx
-demo/*.hxnn
-demo/*.elf
-demo/model-files/
-demo/npu-assets/
-demo/npu-temp/
-demo/conversion-work/
-demo/dataset/
-demo/runtime/
+npu-inference-platform-backend/target/
+npu-inference-platform-backend/.mvn/
+npu-inference-platform-backend/.m2/
+npu-inference-platform-backend/.idea/
+npu-inference-platform-backend/*.log
+npu-inference-platform-backend/docker-data/
+npu-inference-platform-backend/mysql-data/
+npu-inference-platform-backend/redis-data/
+npu-inference-platform-backend/.env
+npu-inference-platform-backend/application.yml
+npu-inference-platform-backend/*.pth
+npu-inference-platform-backend/*.onnx
+npu-inference-platform-backend/*.hxnn
+npu-inference-platform-backend/*.elf
+npu-inference-platform-backend/model-files/
+npu-inference-platform-backend/npu-assets/
+npu-inference-platform-backend/npu-temp/
+npu-inference-platform-backend/conversion-work/
+npu-inference-platform-backend/dataset/
+npu-inference-platform-backend/runtime/
 
 # Frontend dependencies and build output
-demo-frontend/node_modules/
-demo-frontend/dist/
-demo-frontend/.env
-demo-frontend/.env.*
-demo-frontend/*.log
+npu-inference-platform-frontend/node_modules/
+npu-inference-platform-frontend/dist/
+npu-inference-platform-frontend/.env
+npu-inference-platform-frontend/.env.*
+npu-inference-platform-frontend/*.log
 
 # IDE and local files
 .idea/

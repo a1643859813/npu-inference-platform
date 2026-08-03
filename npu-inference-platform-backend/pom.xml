@@ -9,10 +9,10 @@
         <relativePath/> <!-- lookup parent from repository -->
     </parent>
     <groupId>com.itheima</groupId>
-    <artifactId>demo</artifactId>
+    <artifactId>npu-inference-platform-backend</artifactId>
     <version>0.0.1-SNAPSHOT</version>
-    <name>demo</name>
-    <description>demo</description>
+    <name>NPU Inference Platform Backend</name>
+    <description>NPU inference management platform backend</description>
     <url/>
     <licenses>
         <license/>

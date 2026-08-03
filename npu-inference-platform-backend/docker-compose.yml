@@ -1,7 +1,7 @@
 services:
   mysql:
     image: mysql:8.4
-    container_name: demo-mysql
+    container_name: npu-platform-mysql
     restart: always
     environment:
       MYSQL_ROOT_PASSWORD: 123456
@@ -14,7 +14,7 @@ services:
 
   redis:
     image: redis:7
-    container_name: demo-redis
+    container_name: npu-platform-redis
     restart: always
     ports:
       - "6379:6379"

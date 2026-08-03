@@ -1,6 +1,8 @@
-# ModelForge Demo
+# NPU Inference Platform Backend
 
-Spring Boot backend for model management, NPU deployment, batch inference, compression experiments, Agent tools, task tracing, and model analysis.
+Spring Boot backend for the NPU inference management platform.
+
+The backend keeps the Java package name `com.example.demo` for compatibility with the existing source structure and IDEA configuration.
 
 ## Docker Development
 

@@ -2,7 +2,7 @@
 
 ## Scope
 
-`docker-compose.full.yml` is for GitHub/demo usage. It starts:
+`docker-compose.full.yml` is for GitHub demonstration and full local startup. It starts:
 
 - MySQL
 - Redis
