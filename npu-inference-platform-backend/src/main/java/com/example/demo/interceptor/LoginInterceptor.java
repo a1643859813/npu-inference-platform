@@ -48,8 +48,20 @@ public class LoginInterceptor implements HandlerInterceptor {
 
             Claims claims = JwtUtil.parseToken(token);
             Long userId = Long.valueOf(claims.getSubject());
+            String role = claims.get("role", String.class);
+            try {
+                String liveRole = redisService.get("user:role:" + userId);
+                if (liveRole != null && !liveRole.isBlank()) {
+                    role = liveRole;
+                }
+            } catch (Exception ignored) {
+            }
+            if (role == null || role.isBlank()) {
+                role = "USER";
+            }
 
             request.setAttribute("currentUserId", userId);
+            request.setAttribute("currentUserRole", role.trim().toUpperCase());
 
             return true;
         } catch (Exception e) {

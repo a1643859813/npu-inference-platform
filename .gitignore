@@ -19,10 +19,16 @@ npu-inference-platform-backend/npu-temp/
 npu-inference-platform-backend/conversion-work/
 npu-inference-platform-backend/dataset/
 npu-inference-platform-backend/runtime/
+npu-inference-platform-backend/data/
+npu-inference-platform-backend/tmp/
+npu-inference-platform-backend/uploads/
+npu-inference-platform-backend/test.txt
+*.pid
 
 # Frontend dependencies and build output
 npu-inference-platform-frontend/node_modules/
 npu-inference-platform-frontend/dist/
+npu-inference-platform-frontend/.npm-cache/
 npu-inference-platform-frontend/.env
 npu-inference-platform-frontend/.env.*
 npu-inference-platform-frontend/*.log

@@ -10,6 +10,9 @@ public class UserProfileVO {
 
     private String email;
 
+    public UserProfileVO() {
+    }
+
     public UserProfileVO(Long id, String name, String role, String email) {
         this.id = id;
         this.name = name;
@@ -31,5 +34,21 @@ public class UserProfileVO {
 
     public String getEmail() {
         return email;
+    }
+
+    public void setId(Long id) {
+        this.id = id;
+    }
+
+    public void setName(String name) {
+        this.name = name;
+    }
+
+    public void setRole(String role) {
+        this.role = role;
+    }
+
+    public void setEmail(String email) {
+        this.email = email;
     }
 }

@@ -6,6 +6,8 @@ import com.example.demo.dto.UserUpdateRequest;
 import com.example.demo.entity.User;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.UserMapper;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -24,6 +26,7 @@ import java.util.List;
 @Service
 public class UserService {
     private final UserMapper userMapper;
+    private final RedisService redisService;
 
     /**
      * 构造方法注入 UserMapper。
@@ -31,7 +34,17 @@ public class UserService {
      * Spring 会自动创建 UserMapper 的代理对象并传进来。
      */
     public UserService(UserMapper userMapper) {
+        this(userMapper, (RedisService) null);
+    }
+
+    @Autowired
+    public UserService(UserMapper userMapper, ObjectProvider<RedisService> redisServiceProvider) {
+        this(userMapper, redisServiceProvider == null ? null : redisServiceProvider.getIfAvailable());
+    }
+
+    public UserService(UserMapper userMapper, RedisService redisService) {
         this.userMapper = userMapper;
+        this.redisService = redisService;
     }
 
     public User getUserById(Long id) {
@@ -93,6 +106,32 @@ public class UserService {
         userMapper.updateById(oldUser);
 
         return oldUser;
+    }
+
+    public User updateUserRole(Long id, String role) {
+        if (id == null || id <= 0) {
+            throw new BusinessException("用户 id 不合法");
+        }
+        if (role == null || role.isBlank()) {
+            throw new BusinessException("角色不能为空");
+        }
+        String normalizedRole = role.trim().toUpperCase();
+        if (!List.of("ADMIN", "OPS", "USER").contains(normalizedRole)) {
+            throw new BusinessException("不支持的角色：" + role + "（仅允许 ADMIN / OPS / USER）");
+        }
+        User user = userMapper.selectById(id);
+        if (user == null) {
+            throw new BusinessException("用户不存在");
+        }
+        user.setRole(normalizedRole);
+        userMapper.updateById(user);
+        if (redisService != null) {
+            try {
+                redisService.set("user:role:" + id, normalizedRole, 7200);
+            } catch (Exception ignored) {
+            }
+        }
+        return user;
     }
 
 

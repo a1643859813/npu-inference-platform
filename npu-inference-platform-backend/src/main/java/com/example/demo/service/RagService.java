@@ -121,9 +121,11 @@ public class RagService {
         String historyText = buildHistoryText(recentMessages);
 
         /**
-         * 6. 调用大模型回答。
+         * 6. 调用大模型回答（未配置真实 API Key 时走本地检索摘要降级）。
          */
-        String answer = callLargeModel(question, context, historyText);
+        String answer = EmbeddingService.isPlaceholderKey(apiKey)
+                ? buildLocalGroundedAnswer(question, sources)
+                : callLargeModel(question, context, historyText);
 
         /**
          * 7. 保存用户问题和 AI 回答。
@@ -306,7 +308,7 @@ public class RagService {
         /**
          * 3. 计算相似度、排序、取 topK。
          */
-        return chunks.stream()
+        List<SourceVO> allScored = chunks.stream()
                 .map(chunk -> {
                     List<Double> chunkVector = ragIndexService.fromJson(chunk.getEmbeddingJson());
 
@@ -330,10 +332,40 @@ public class RagService {
                             score
                     );
                 })
-                .filter(source -> source.getScore() != null && source.getScore() >= 0.2)
                 .sorted((a, b) -> Double.compare(b.getScore(), a.getScore()))
+                .toList();
+
+        List<SourceVO> filtered = allScored.stream()
+                .filter(source -> source.getScore() != null && source.getScore() >= 0.2)
                 .limit(topK)
                 .toList();
+
+        if (!filtered.isEmpty()) {
+            return filtered;
+        }
+
+        return allScored.stream()
+                .filter(source -> source.getScore() != null && source.getScore() > 0.0)
+                .limit(topK)
+                .toList();
+    }
+
+    private String buildLocalGroundedAnswer(String question, List<SourceVO> sources) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("【本地 RAG 检索模式】针对你的问题「").append(question).append("」，已从知识库命中 ")
+                .append(sources.size()).append(" 条最相关片段：\n\n");
+        for (int i = 0; i < sources.size(); i++) {
+            SourceVO s = sources.get(i);
+            String snippet = s.getContent() == null ? "" : s.getContent().trim();
+            if (snippet.length() > 220) {
+                snippet = snippet.substring(0, 220) + "...";
+            }
+            sb.append(i + 1).append(". **").append(s.getTitle()).append("**（相似度 ")
+                    .append(String.format("%.2f", s.getScore() == null ? 0.0 : s.getScore()))
+                    .append("）：\n").append(snippet).append("\n\n");
+        }
+        sb.append("> 提示：当前未配置外部 `OPENAI_API_KEY`，以上为本地 128 维向量检索结果；配置环境变量 `OPENAI_API_KEY` 后即可自动切换至云端大模型深度归纳。");
+        return sb.toString();
     }
     /**
      * 把检索到的 sources 拼成 Prompt 上下文。

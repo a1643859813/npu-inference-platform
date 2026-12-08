@@ -7,21 +7,34 @@ import io.jsonwebtoken.security.Keys;
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
+import java.util.UUID;
 
 public class JwtUtil {
-    private static final String SECRET = "12345678901234567890123456789012";
+    private static final String DEFAULT_SECRET = "12345678901234567890123456789012";
 
-    private static final long EXPIRE_TIME =2*60*60*1000L;
+    private static final long EXPIRE_TIME = 2 * 60 * 60 * 1000L;
+
     private static SecretKey getSecretKey() {
-        return Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8));
+        String envSecret = System.getenv("JWT_SECRET");
+        String resolved = (envSecret != null && envSecret.getBytes(StandardCharsets.UTF_8).length >= 32)
+                ? envSecret
+                : DEFAULT_SECRET;
+        return Keys.hmacShaKeyFor(resolved.getBytes(StandardCharsets.UTF_8));
     }
 
-    public static String generateToken(Long userId,String name) {
+    public static String generateToken(Long userId, String name) {
+        return generateToken(userId, name, "USER");
+    }
+
+    public static String generateToken(Long userId, String name, String role) {
+        String normalizedRole = (role == null || role.isBlank()) ? "USER" : role.trim().toUpperCase();
         Date now = new Date();
         Date expireTime = new Date(now.getTime() + EXPIRE_TIME);
         return Jwts.builder()
+                .id(UUID.randomUUID().toString().replace("-", ""))
                 .subject(String.valueOf(userId))
-                .claim("name",name)
+                .claim("name", name)
+                .claim("role", normalizedRole)
                 .issuedAt(now)
                 .expiration(expireTime)
                 .signWith(getSecretKey())

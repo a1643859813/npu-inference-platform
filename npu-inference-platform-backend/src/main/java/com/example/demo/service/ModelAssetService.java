@@ -10,8 +10,16 @@ import com.example.demo.vo.ModelVO;
 import org.springframework.stereotype.Service;
 import com.example.demo.entity.ModelVersion;
 import com.example.demo.mapper.ModelVersionMapper;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 
 /**
@@ -27,12 +35,37 @@ import java.util.stream.Collectors;
 @Service
 public class ModelAssetService {
 
+    private static final String NULL_CACHE_SENTINEL = "__NULL__";
+    private static final long NULL_CACHE_TTL_SECONDS = 60L;
+    private static final long BASE_CACHE_TTL_SECONDS = 600L;
+
     private final ModelAssetMapper modelAssetMapper;
     private final ModelVersionMapper modelVersionMapper;
+    private final StringRedisTemplate stringRedisTemplate;
+    private final ObjectMapper objectMapper;
+
     public ModelAssetService(ModelAssetMapper modelAssetMapper,
                              ModelVersionMapper modelVersionMapper) {
+        this(modelAssetMapper, modelVersionMapper, (StringRedisTemplate) null);
+    }
+
+    @Autowired
+    public ModelAssetService(ModelAssetMapper modelAssetMapper,
+                             ModelVersionMapper modelVersionMapper,
+                             ObjectProvider<StringRedisTemplate> redisTemplateProvider) {
+        this(modelAssetMapper, modelVersionMapper,
+                redisTemplateProvider == null ? null : redisTemplateProvider.getIfAvailable());
+    }
+
+    public ModelAssetService(ModelAssetMapper modelAssetMapper,
+                             ModelVersionMapper modelVersionMapper,
+                             StringRedisTemplate stringRedisTemplate) {
         this.modelAssetMapper = modelAssetMapper;
         this.modelVersionMapper = modelVersionMapper;
+        this.stringRedisTemplate = stringRedisTemplate;
+        this.objectMapper = new ObjectMapper();
+        this.objectMapper.registerModule(new JavaTimeModule());
+        this.objectMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     }
 
     /**
@@ -75,17 +108,47 @@ public class ModelAssetService {
     }
 
     /**
-     * 查询模型详情。
+     * 查询模型详情（Cache-Aside + 空值防穿透 + 随机 TTL 防雪崩）。
      */
     public ModelVO getModelDetail(Long userId, Long modelId) {
+        checkUser(userId);
+        if (modelId == null || modelId <= 0) {
+            throw new BusinessException("模型 id 不合法");
+        }
 
-        ModelAsset model = getModelByIdAndCheckOwner(userId, modelId);
+        String cacheKey = buildDetailCacheKey(userId, modelId);
+        if (stringRedisTemplate != null) {
+            try {
+                String cached = stringRedisTemplate.opsForValue().get(cacheKey);
+                if (NULL_CACHE_SENTINEL.equals(cached)) {
+                    throw new BusinessException("模型不存在");
+                }
+                if (cached != null && !cached.isBlank()) {
+                    return objectMapper.readValue(cached, ModelVO.class);
+                }
+            } catch (BusinessException e) {
+                throw e;
+            } catch (Exception ignored) {
+            }
+        }
 
-        return toVO(model);
+        ModelAsset model = modelAssetMapper.selectById(modelId);
+        if (model == null) {
+            cacheNullSentinel(cacheKey);
+            throw new BusinessException("模型不存在");
+        }
+        if (!model.getUserId().equals(userId)) {
+            cacheNullSentinel(cacheKey);
+            throw new BusinessException("无权访问该模型");
+        }
+
+        ModelVO vo = toVO(model);
+        cacheModelDetail(cacheKey, vo);
+        return vo;
     }
 
     /**
-     * 修改模型。
+     * 修改模型（先更新 DB，再失效缓存）。
      */
     public ModelVO updateModel(Long userId, Long modelId, UpdateModelRequest request) {
 
@@ -97,6 +160,7 @@ public class ModelAssetService {
         model.setUpdatedTime(LocalDateTime.now());
 
         modelAssetMapper.updateById(model);
+        evictDetailCache(userId, modelId);
 
         return toVO(model);
     }
@@ -123,6 +187,45 @@ public class ModelAssetService {
         }
 
         modelAssetMapper.deleteById(model.getId());
+        evictDetailCache(userId, modelId);
+    }
+
+    private String buildDetailCacheKey(Long userId, Long modelId) {
+        return "cache:model:detail:" + userId + ":" + modelId;
+    }
+
+    private void cacheNullSentinel(String cacheKey) {
+        if (stringRedisTemplate == null) {
+            return;
+        }
+        try {
+            stringRedisTemplate.opsForValue()
+                    .set(cacheKey, NULL_CACHE_SENTINEL, Duration.ofSeconds(NULL_CACHE_TTL_SECONDS));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void cacheModelDetail(String cacheKey, ModelVO vo) {
+        if (stringRedisTemplate == null) {
+            return;
+        }
+        try {
+            long jitter = ThreadLocalRandom.current().nextLong(60L);
+            String json = objectMapper.writeValueAsString(vo);
+            stringRedisTemplate.opsForValue()
+                    .set(cacheKey, json, Duration.ofSeconds(BASE_CACHE_TTL_SECONDS + jitter));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void evictDetailCache(Long userId, Long modelId) {
+        if (stringRedisTemplate == null) {
+            return;
+        }
+        try {
+            stringRedisTemplate.delete(buildDetailCacheKey(userId, modelId));
+        } catch (Exception ignored) {
+        }
     }
 
     /**

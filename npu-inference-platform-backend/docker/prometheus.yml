@@ -1,0 +1,26 @@
+# ModelForge NPU Inference Platform - Prometheus scrape configuration
+# Mount this file at /etc/prometheus/prometheus.yml when starting the Prometheus container.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    platform: modelforge
+    deployment: docker
+
+scrape_configs:
+  # Spring Boot Actuator + Micrometer Prometheus registry.
+  # The backend exposes /actuator/prometheus via management.endpoints.web.exposure.include.
+  - job_name: 'modelforge-backend'
+    metrics_path: '/actuator/prometheus'
+    scheme: http
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    honor_labels: true
+    static_configs:
+      # backend:8080          -> service name inside docker-compose.full.yml
+      # host.docker.internal  -> backend running from IDEA / mvn on the host
+      - targets: ['backend:8080', 'host.docker.internal:8080']
+        labels:
+          application: 'modelforge-backend'
+          environment: 'docker'

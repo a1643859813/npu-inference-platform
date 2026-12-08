@@ -14,6 +14,11 @@ import com.example.demo.mapper.BatchInferenceTaskMapper;
 import com.example.demo.mapper.ModelVersionMapper;
 import com.example.demo.remote.RemoteBoardClient;
 import com.example.demo.remote.RemoteCommandResult;
+import com.example.demo.runtime.BatchInferenceExecutionResult;
+import com.example.demo.runtime.BatchInputImage;
+import com.example.demo.runtime.InferenceRuntimeExecutor;
+import com.example.demo.runtime.RuntimeExecutorRegistry;
+import com.example.demo.runtime.RuntimeType;
 import com.example.demo.vo.BatchInferenceDetailVO;
 import com.example.demo.vo.BatchInferenceItemVO;
 import com.example.demo.vo.BatchInferenceTaskVO;
@@ -42,6 +47,7 @@ public class BatchInferenceService {
     private final RemoteBoardClient remoteBoardClient;
     private final NpuRemoteProperties npuRemoteProperties;
     private final TaskStatusLogService taskStatusLogService;
+    private final RuntimeExecutorRegistry runtimeExecutorRegistry;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Value("${model.storage-dir}")
@@ -52,23 +58,38 @@ public class BatchInferenceService {
                                  ModelVersionMapper modelVersionMapper,
                                  RemoteBoardClient remoteBoardClient,
                                  NpuRemoteProperties npuRemoteProperties,
-                                 TaskStatusLogService taskStatusLogService) {
+                                 TaskStatusLogService taskStatusLogService,
+                                 RuntimeExecutorRegistry runtimeExecutorRegistry) {
         this.batchInferenceTaskMapper = batchInferenceTaskMapper;
         this.batchInferenceItemMapper = batchInferenceItemMapper;
         this.modelVersionMapper = modelVersionMapper;
         this.remoteBoardClient = remoteBoardClient;
         this.npuRemoteProperties = npuRemoteProperties;
         this.taskStatusLogService = taskStatusLogService;
+        this.runtimeExecutorRegistry = runtimeExecutorRegistry;
     }
 
     public BatchInferenceDetailVO runSarRemoteBatch(Long userId,
                                                     Long modelVersionId,
                                                     String taskName,
                                                     List<MultipartFile> files) {
+        return runSarRemoteBatch(userId, modelVersionId, taskName, files, null);
+    }
+
+    public BatchInferenceDetailVO runSarRemoteBatch(Long userId,
+                                                    Long modelVersionId,
+                                                    String taskName,
+                                                    List<MultipartFile> files,
+                                                    String runtimeMode) {
         checkUser(userId);
         validateFiles(files);
 
         ModelVersion modelVersion = getModelVersionAndCheckOwner(userId, modelVersionId);
+        InferenceRuntimeExecutor executor = runtimeExecutorRegistry.resolve(runtimeMode);
+
+        if (executor.getType() != RuntimeType.SSH_EDGE_NPU) {
+            return runWithPluggableRuntime(userId, modelVersion, taskName, files, executor);
+        }
 
         if (!"HXNN".equalsIgnoreCase(modelVersion.getFormat())) {
             throw new BusinessException("当前只支持使用 HXNN 模型版本进行板端批量推理");
@@ -161,7 +182,7 @@ public class BatchInferenceService {
             String resultJson = remoteBoardClient.readText(remoteOutputPath);
             BatchInferJsonResult result = objectMapper.readValue(resultJson, BatchInferJsonResult.class);
 
-            updateTaskFromResult(task, result, resultJson, commandResult);
+            updateTaskFromResult(task, result, resultJson, commandResult.getStdout(), commandResult.getStderr());
             insertItems(task, result);
 
             return getBatchDetail(userId, task.getId());
@@ -174,6 +195,88 @@ public class BatchInferenceService {
         } finally {
             deleteLocalDirectory(localBatchDir);
         }
+    }
+
+    private BatchInferenceDetailVO runWithPluggableRuntime(Long userId,
+                                                         ModelVersion modelVersion,
+                                                         String taskName,
+                                                         List<MultipartFile> files,
+                                                         InferenceRuntimeExecutor executor) {
+        String format = modelVersion.getFormat();
+        if (format == null || (!"HXNN".equalsIgnoreCase(format)
+                && !"ONNX".equalsIgnoreCase(format)
+                && !"PTH".equalsIgnoreCase(format))) {
+            throw new BusinessException("不支持的模型格式：" + format);
+        }
+
+        String jobId = UUID.randomUUID().toString().replace("-", "");
+        String modelFilename = modelVersion.getOriginalFilename();
+        if (modelFilename == null || modelFilename.isBlank()) {
+            modelFilename = "model-" + modelVersion.getId() + "." + format.toLowerCase();
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        BatchInferenceTask task = new BatchInferenceTask();
+        task.setUserId(userId);
+        task.setModelId(modelVersion.getModelId());
+        task.setModelVersionId(modelVersion.getId());
+        task.setTaskName(normalizeTaskName(taskName, jobId));
+        task.setTotalCount(files.size());
+        task.setSuccessCount(0);
+        task.setFailedCount(0);
+        task.setStatus("RUNNING");
+        task.setRemoteModelPath("runtime://" + executor.getType().name() + "/models/" + modelFilename);
+        task.setRemoteInputDir("runtime://" + executor.getType().name() + "/batch-input-" + jobId);
+        task.setRemoteOutputPath("runtime://" + executor.getType().name() + "/batch-out-" + jobId + ".json");
+        task.setCreatedTime(now);
+        task.setStartedTime(now);
+
+        batchInferenceTaskMapper.insert(task);
+        taskStatusLogService.record(userId, TaskType.BATCH_INFERENCE, task.getId(),
+                null, "RUNNING", "批量推理任务开始执行，runtime=" + executor.getType().name());
+
+        try {
+            List<BatchInputImage> inputImages = new ArrayList<>(files.size());
+            for (MultipartFile file : files) {
+                String origName = file.getOriginalFilename();
+                if (origName == null || origName.isBlank()) {
+                    origName = "unknown.jpg";
+                }
+                inputImages.add(new BatchInputImage(origName, file.getBytes()));
+            }
+
+            Path localModelFile = tryResolveExistingModelFile(modelVersion.getFilePath());
+            BatchInferenceExecutionResult execResult = executor.inferBatch(localModelFile, modelFilename, inputImages);
+
+            task.setRemoteModelPath("runtime://" + execResult.nodeName() + "/models/" + modelFilename);
+            task.setInferCommand(execResult.command());
+
+            updateTaskFromResult(task, execResult.result(), execResult.resultJson(), execResult.stdout(), execResult.stderr());
+            insertItems(task, execResult.result());
+
+            return getBatchDetail(userId, task.getId());
+        } catch (BusinessException e) {
+            markFailedIfRunning(task, e.getMessage(), null);
+            throw e;
+        } catch (Exception e) {
+            markFailedIfRunning(task, e.getMessage(), null);
+            throw new BusinessException("批量推理失败：" + e.getMessage());
+        }
+    }
+
+    private Path tryResolveExistingModelFile(String relativePath) {
+        if (relativePath == null || relativePath.isBlank() || modelStorageDir == null || modelStorageDir.isBlank()) {
+            return null;
+        }
+        try {
+            Path rootDir = Paths.get(modelStorageDir).toAbsolutePath().normalize();
+            Path filePath = rootDir.resolve(relativePath).normalize();
+            if (filePath.startsWith(rootDir) && Files.exists(filePath)) {
+                return filePath;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     public List<BatchInferenceTaskVO> listTasks(Long userId) {
@@ -378,7 +481,8 @@ public class BatchInferenceService {
     private void updateTaskFromResult(BatchInferenceTask task,
                                       BatchInferJsonResult result,
                                       String resultJson,
-                                      RemoteCommandResult commandResult) {
+                                      String stdout,
+                                      String stderr) {
         int total = valueOrZero(result.getTotal());
         int success = valueOrZero(result.getSuccess());
         int failed = valueOrZero(result.getFailed());
@@ -388,8 +492,8 @@ public class BatchInferenceService {
         task.setFailedCount(failed);
         task.setAvgLatencyMs(toBigDecimal(result.getAvgLatencyMs()));
         task.setResultJson(resultJson);
-        task.setStdout(commandResult.getStdout());
-        task.setStderr(commandResult.getStderr());
+        task.setStdout(stdout);
+        task.setStderr(stderr);
         task.setErrorMessage(null);
         task.setFinishedTime(LocalDateTime.now());
         task.setStatus(resolveTaskStatus(success, failed, total));

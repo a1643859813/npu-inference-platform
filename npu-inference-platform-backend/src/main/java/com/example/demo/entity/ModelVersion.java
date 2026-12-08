@@ -59,6 +59,16 @@ public class ModelVersion {
     private String filePath;
 
     /**
+     * 模型文件 SHA-256 内容指纹。
+     */
+    private String fileSha256;
+
+    /**
+     * MinIO 对象存储键（models/sha256/<sha256><ext>）。
+     */
+    private String storageObjectKey;
+
+    /**
      * 文件大小，单位字节。
      */
     private Long fileSize;
@@ -108,6 +118,14 @@ public class ModelVersion {
         return filePath;
     }
 
+    public String getFileSha256() {
+        return fileSha256;
+    }
+
+    public String getStorageObjectKey() {
+        return storageObjectKey;
+    }
+
     public Long getFileSize() {
         return fileSize;
     }
@@ -154,6 +172,14 @@ public class ModelVersion {
 
     public void setFilePath(String filePath) {
         this.filePath = filePath;
+    }
+
+    public void setFileSha256(String fileSha256) {
+        this.fileSha256 = fileSha256;
+    }
+
+    public void setStorageObjectKey(String storageObjectKey) {
+        this.storageObjectKey = storageObjectKey;
     }
 
     public void setFileSize(Long fileSize) {

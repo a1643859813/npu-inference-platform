@@ -16,6 +16,10 @@ export function updateUser(id, data) {
   return api.put(`/users/${id}`, data)
 }
 
+export function updateUserRole(id, role) {
+  return api.put(`/users/${id}/role`, { role })
+}
+
 export function deleteUser(id) {
   return api.delete(`/users/${id}`)
 }

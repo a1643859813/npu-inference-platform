@@ -1,5 +1,6 @@
 package com.example.demo.controller;
 
+import com.example.demo.audit.AuditLog;
 import com.example.demo.common.Result;
 import com.example.demo.agent.dto.AgentChatRequest;
 import com.example.demo.agent.service.NpuDeploymentAgentService;
@@ -97,6 +98,17 @@ public class AgentController {
     }
 
     /**
+     * 查询待确认危险操作列表。
+     *
+     * GET /agent/confirmations/pending
+     */
+    @GetMapping("/confirmations/pending")
+    public Result<List<AgentPendingConfirmationVO>> pendingConfirmations(HttpServletRequest request) {
+        Long currentUserId = (Long) request.getAttribute("currentUserId");
+        return Result.success(agentConfirmationService.listPending(currentUserId));
+    }
+
+    /**
      * 确认执行危险操作。
      *
      * POST /agent/confirm
@@ -107,6 +119,7 @@ public class AgentController {
      * }
      */
     @PostMapping("/confirm")
+    @AuditLog(module = "AGENT_SAFETY", action = "CONFIRM_ACTION")
     public Result<AgentPendingConfirmationVO> confirm(@Valid @RequestBody AgentConfirmRequest requestBody,
                                                        HttpServletRequest request) {
 
@@ -129,6 +142,7 @@ public class AgentController {
      * }
      */
     @PostMapping("/confirm/cancel")
+    @AuditLog(module = "AGENT_SAFETY", action = "CANCEL_ACTION")
     public Result<AgentPendingConfirmationVO> cancel(@Valid @RequestBody AgentConfirmRequest requestBody,
                                                       HttpServletRequest request) {
 

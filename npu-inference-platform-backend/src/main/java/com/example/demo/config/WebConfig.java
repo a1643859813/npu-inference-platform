@@ -22,8 +22,9 @@ public class WebConfig implements WebMvcConfigurer {
                 .excludePathPatterns(
                         "/auth/register",
                         "/auth/login",
+                        "/auth/refresh",
                         "/captcha/**",
-                        "/redis/**",
+                        "/actuator/**",
                         "/swagger-ui.html",
                         "/swagger-ui/**",
                         "/v3/api-docs/**"

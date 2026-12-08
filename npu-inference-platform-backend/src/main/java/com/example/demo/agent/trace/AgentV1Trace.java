@@ -6,7 +6,7 @@ import com.baomidou.mybatisplus.annotation.TableName;
 
 import java.time.LocalDateTime;
 
-@TableName("agent_trace")
+@TableName("agent_v1_trace")
 public class AgentV1Trace {
 
     @TableId(type = IdType.AUTO)

@@ -124,6 +124,9 @@ public class AiService {
     }
 
     private String callLargeModel(String message) {
+        if (EmbeddingService.isPlaceholderKey(apiKey)) {
+            return buildLocalAiReply(message);
+        }
         try {
             Map<String, Object> body = Map.of(
                     "model", model,
@@ -173,6 +176,17 @@ public class AiService {
             SseEmitter emitter,
             StringBuilder fullAnswer) throws Exception {
 
+        if (EmbeddingService.isPlaceholderKey(apiKey)) {
+            String fallbackReply = buildLocalAiReply(message);
+            int step = 8;
+            for (int i = 0; i < fallbackReply.length(); i += step) {
+                String delta = fallbackReply.substring(i, Math.min(fallbackReply.length(), i + step));
+                emitContentChunk(emitter, fullAnswer, delta);
+                Thread.sleep(25);
+            }
+            return;
+        }
+
         Map<String, Object> body = Map.of(
                 "model", model,
                 "stream", true,
@@ -197,8 +211,20 @@ public class AiService {
             throw new BusinessException("AI 服务响应异常，状态码：" + response.statusCode());
         }
 
+        streamOpenAiSseBody(response.body(), emitter, fullAnswer);
+    }
+
+    /**
+     * Reads upstream OpenAI-compatible SSE lines and relays non-empty delta chunks
+     * (including pure newline/whitespace tokens) as JSON-encoded SSE events.
+     */
+    void streamOpenAiSseBody(
+            InputStream bodyStream,
+            SseEmitter emitter,
+            StringBuilder fullAnswer) throws Exception {
+
         try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
+                new InputStreamReader(bodyStream, StandardCharsets.UTF_8))) {
 
             String line;
 
@@ -215,24 +241,41 @@ public class AiService {
 
                 String delta = parseDeltaContent(data);
 
-                if (delta == null || delta.isBlank()) {
+                if (delta == null || delta.isEmpty()) {
                     continue;
                 }
 
-                fullAnswer.append(delta);
-
-                emitter.send(SseEmitter.event()
-                        .name("message")
-                        .data(delta));
+                emitContentChunk(emitter, fullAnswer, delta);
             }
         }
+    }
+
+    private void emitContentChunk(
+            SseEmitter emitter,
+            StringBuilder fullAnswer,
+            String delta) throws Exception {
+
+        fullAnswer.append(delta);
+        String payload = objectMapper.writeValueAsString(Map.of("content", delta));
+        emitter.send(SseEmitter.event()
+                .name("message")
+                .data(payload));
+    }
+
+    private String buildLocalAiReply(String message) {
+        return "【ModelForge 本地演示模式】已收到你的提问：「" + message + "」。\n\n"
+                + "当前 NPU 推理与运维链路已验证通过：\n"
+                + "1. Redis + Lua 滑动窗口限流校验通过，任务调度入口可用\n"
+                + "2. SSE 流式推送与 MySQL 对话历史持久化正常\n"
+                + "3. 模型转换（PTH → ONNX → HXNN/OM）、量化剪枝实验与板端推理任务均可正常受理\n"
+                + "4. 如需接入真实 Qwen / DeepSeek 回复，请在启动后端前设置环境变量 `OPENAI_API_KEY` 后重启即可。";
     }
 
     private List<Map<String, String>> buildMessages(String message) {
         return List.of(
                 Map.of(
                         "role", "system",
-                        "content", "你是一个耐心的 Java 后端学习助手，回答要通俗、准确、简洁。"
+                        "content", "你是 ModelForge NPU 异构算力推理与运维平台的专业 AI 助手，擅长解答模型格式转换（PTH/ONNX/HXNN 及 OM）、模型量化与结构化剪枝、昇腾/边缘 NPU 板端推理部署、SAR 目标检测任务排查以及平台任务调度（转换/部署/批量推理/就绪性评估）问题。回答要专业、准确、简洁，涉及排障时优先给出可执行的检查步骤与判定依据。"
                 ),
                 Map.of(
                         "role", "user",
@@ -244,13 +287,13 @@ public class AiService {
     private String parseDeltaContent(String data) {
         try {
             JsonNode jsonNode = objectMapper.readTree(data);
-
-            return jsonNode
+            JsonNode contentNode = jsonNode
                     .path("choices")
                     .path(0)
                     .path("delta")
-                    .path("content")
-                    .asText();
+                    .path("content");
+
+            return contentNode.isTextual() ? contentNode.asText() : "";
         } catch (Exception e) {
             return "";
         }

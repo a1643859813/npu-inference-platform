@@ -7,7 +7,11 @@ import com.example.demo.entity.ModelVersion;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.ModelAssetMapper;
 import com.example.demo.mapper.ModelVersionMapper;
+import com.example.demo.storage.MinioStorageService;
+import com.example.demo.storage.StoredObjectVO;
 import com.example.demo.vo.ModelVersionVO;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -38,13 +42,23 @@ public class ModelVersionService {
 
     private final ModelVersionMapper modelVersionMapper;
 
+    private final MinioStorageService minioStorageService;
+
     @Value("${model.storage-dir}")
     private String modelStorageDir;
 
     public ModelVersionService(ModelAssetMapper modelAssetMapper,
                                ModelVersionMapper modelVersionMapper) {
+        this(modelAssetMapper, modelVersionMapper, null);
+    }
+
+    @Autowired
+    public ModelVersionService(ModelAssetMapper modelAssetMapper,
+                               ModelVersionMapper modelVersionMapper,
+                               ObjectProvider<MinioStorageService> minioStorageServiceProvider) {
         this.modelAssetMapper = modelAssetMapper;
         this.modelVersionMapper = modelVersionMapper;
+        this.minioStorageService = minioStorageServiceProvider == null ? null : minioStorageServiceProvider.getIfAvailable();
     }
 
     /**
@@ -112,12 +126,27 @@ public class ModelVersionService {
             }
 
             /**
-             * 3. 保存文件到本机。
+             * 3. 计算 SHA-256 指纹、写入本地文件并在启用 MinIO 时执行内容寻址去重上传。
              */
-            file.transferTo(targetPath.toFile());
+            byte[] fileBytes = file.getBytes();
+            String fileSha256 = MinioStorageService.sha256Hex(fileBytes);
+            String storageObjectKey = null;
+
+            Files.write(targetPath, fileBytes);
+
+            if (minioStorageService != null && minioStorageService.isEnabled()) {
+                StoredObjectVO stored = minioStorageService.uploadContentAddressed(
+                        "models/sha256",
+                        safeOriginalFilename,
+                        fileBytes,
+                        file.getContentType()
+                );
+                fileSha256 = stored.sha256();
+                storageObjectKey = stored.objectKey();
+            }
 
             /**
-             * 4. 数据库存相对路径，不直接存绝对路径。
+             * 4. 数据库存相对路径与对象存储指纹元数据。
              */
             String relativePath = "model-" + model.getId() + "/" + storedFilename;
 
@@ -128,6 +157,8 @@ public class ModelVersionService {
             version.setFormat(normalizedFormat);
             version.setOriginalFilename(safeOriginalFilename);
             version.setFilePath(relativePath);
+            version.setFileSha256(fileSha256);
+            version.setStorageObjectKey(storageObjectKey);
             version.setFileSize(file.getSize());
             version.setAccuracy(accuracy);
             version.setStatus("UPLOADED");
@@ -175,6 +206,20 @@ public class ModelVersionService {
         ModelVersion version = getVersionAndCheckOwner(userId, versionId);
 
         return toVO(version);
+    }
+
+    /**
+     * 获取模型版本的 MinIO 预签名下载链接。
+     */
+    public String getDownloadUrl(Long userId, Long versionId) {
+        ModelVersion version = getVersionAndCheckOwner(userId, versionId);
+        if (version.getStorageObjectKey() == null || version.getStorageObjectKey().isBlank()) {
+            throw new BusinessException("该模型版本尚未同步至 MinIO 对象存储");
+        }
+        if (minioStorageService == null || !minioStorageService.isEnabled()) {
+            throw new BusinessException("MinIO 对象存储未启用");
+        }
+        return minioStorageService.getPresignedUrl(version.getStorageObjectKey(), 0);
     }
 
     /**
@@ -351,6 +396,8 @@ public class ModelVersionService {
                 version.getFormat(),
                 version.getOriginalFilename(),
                 version.getFilePath(),
+                version.getFileSha256(),
+                version.getStorageObjectKey(),
                 version.getFileSize(),
                 version.getAccuracy(),
                 version.getStatus(),

@@ -1,0 +1,171 @@
+server:
+  port: 8080
+  shutdown: graceful
+
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  servlet:
+    multipart:
+      max-file-size: ${MAX_FILE_SIZE:50MB}
+      max-request-size: ${MAX_REQUEST_SIZE:500MB}
+  datasource:
+    url: jdbc:mysql://127.0.0.1:3306/${MYSQL_DATABASE:springboot_demo}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:123456}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+      connection-timeout: 10000
+  flyway:
+    enabled: ${FLYWAY_ENABLED:true}
+    baseline-on-migrate: true
+    baseline-version: "1"
+    locations: classpath:db/migration
+  data:
+    redis:
+      host: 127.0.0.1
+      port: ${REDIS_PORT:6379}
+      database: ${REDIS_DATABASE:0}
+      timeout: 3000ms
+  rabbitmq:
+    host: ${RABBITMQ_HOST:127.0.0.1}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:modelforge}
+    password: ${RABBITMQ_PASSWORD:modelforge123}
+    listener:
+      simple:
+        concurrency: 4
+        max-concurrency: 8
+        prefetch: 4
+        acknowledge-mode: auto
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 2000ms
+  ai:
+    openai:
+      api-key: ${OPENAI_API_KEY:sk-dev-placeholder}
+      base-url: ${OPENAI_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      chat:
+        completions-path: /chat/completions
+        options:
+          model: ${OPENAI_CHAT_MODEL:qwen-plus}
+      embedding:
+        embeddings-path: /embeddings
+        options:
+          model: ${OPENAI_EMBEDDING_MODEL:text-embedding-v4}
+
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+
+ai:
+  deepseek:
+    base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+    api-key: ${DEEPSEEK_API_KEY:}
+    model: ${DEEPSEEK_MODEL:deepseek-chat}
+
+springdoc:
+  swagger-ui:
+    enabled: ${SWAGGER_UI_ENABLED:true}
+  api-docs:
+    enabled: ${SWAGGER_API_DOCS_ENABLED:true}
+
+compute:
+  runtime:
+    default-mode: ${COMPUTE_RUNTIME_DEFAULT_MODE:SIMULATED_CLUSTER}
+    allow-fallback-to-simulated: true
+    sim-min-latency-ms: 8
+    sim-max-latency-ms: 28
+    sim-failure-rate: 0.0
+    sim-nodes:
+      - npu-sim-node-01
+      - npu-sim-node-02
+      - cpu-worker-01
+
+npu:
+  remote:
+    host: ${NPU_HOST:your-board-ip}
+    port: ${NPU_PORT:22}
+    username: ${NPU_USERNAME:root}
+    password: ${NPU_PASSWORD:your-password}
+    remote-work-dir: ${NPU_REMOTE_WORK_DIR:/root}
+    remote-input-dir: ${NPU_REMOTE_INPUT_DIR:/root}
+    remote-output-dir: ${NPU_REMOTE_OUTPUT_DIR:/root}
+    env-command: "export LD_LIBRARY_PATH=/usr/share/drivers/nna:$LD_LIBRARY_PATH"
+    chmod-command: "chmod a+x main_sar_json.elf main_sar_batch_json.elf"
+    infer-command-template: "./main_sar_json.elf {model} {input} {output}"
+    batch-elf-name: main_sar_batch_json.elf
+    batch-infer-command-template: "./main_sar_batch_json.elf {model} {inputDir} {outputJson}"
+    output-file: out.json
+    local-temp-dir: ./data/npu-temp
+    runtime-assets-dir: ./data/npu-assets
+    runtime-files:
+      - main_sar_json.elf
+      - main_sar_batch_json.elf
+    always-upload-runtime-assets: ${NPU_ALWAYS_UPLOAD_RUNTIME_ASSETS:false}
+    timeout-seconds: ${NPU_TIMEOUT_SECONDS:300}
+  manual:
+    result-dir: ./data/npu-results
+
+model:
+  storage-dir: ./data/model-files
+  conversion:
+    work-dir: ./data/conversion-work
+    timeout-seconds: ${MODEL_CONVERSION_TIMEOUT_SECONDS:600}
+    pth-to-onnx-command-template: ${PTH_TO_ONNX_COMMAND_TEMPLATE:python ./scripts/export_resnet18_onnx.py --input {input} --output {output}}
+    onnx-to-hxnn-command-template: ${ONNX_TO_HXNN_COMMAND_TEMPLATE:python ./scripts/convert_onnx_to_hxnn.py --input {input} --output {output}}
+
+agent:
+  enabled: ${AGENT_ENABLED:true}
+  trace-enabled: ${AGENT_TRACE_ENABLED:true}
+  max-tool-result-length: ${AGENT_MAX_TOOL_RESULT_LENGTH:8000}
+  readonly-mode: ${AGENT_READONLY_MODE:true}
+
+deployment-readiness:
+  enabled: ${DEPLOYMENT_READINESS_ENABLED:true}
+  min-success-rate: ${DEPLOYMENT_READINESS_MIN_SUCCESS_RATE:0.95}
+  max-avg-latency-ms: ${DEPLOYMENT_READINESS_MAX_AVG_LATENCY_MS:20}
+  min-avg-confidence: ${DEPLOYMENT_READINESS_MIN_AVG_CONFIDENCE:0.80}
+  max-accuracy-drop: ${DEPLOYMENT_READINESS_MAX_ACCURACY_DROP:0.03}
+  require-hxnn-version: ${DEPLOYMENT_READINESS_REQUIRE_HXNN_VERSION:true}
+  require-successful-batch-inference: ${DEPLOYMENT_READINESS_REQUIRE_SUCCESSFUL_BATCH_INFERENCE:true}
+  require-successful-deployment-task: ${DEPLOYMENT_READINESS_REQUIRE_SUCCESSFUL_DEPLOYMENT_TASK:false}
+
+minio:
+  enabled: ${MINIO_ENABLED:true}
+  endpoint: ${MINIO_ENDPOINT:http://127.0.0.1:9000}
+  access-key: ${MINIO_ACCESS_KEY:modelforge}
+  secret-key: ${MINIO_SECRET_KEY:modelforge123}
+  bucket: ${MINIO_BUCKET:modelforge-assets}
+  presign-expiry-seconds: 3600
+
+modelforge:
+  lock:
+    enabled: ${MODELFORGE_LOCK_ENABLED:true}
+    wait-seconds: 3
+    lease-seconds: 60
+  async:
+    idempotency-ttl-seconds: 600
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    distribution:
+      percentiles-histogram:
+        modelforge_async_task_duration_seconds: true
+      slo:
+        modelforge_async_task_duration_seconds: 10ms,20ms,50ms,100ms,250ms,500ms,1s,5s,30s
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level [%X{traceId:-no-trace}] %logger{36} - %msg%n"

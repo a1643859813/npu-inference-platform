@@ -16,6 +16,7 @@ services:
       - "3306:3306"
     volumes:
       - mysql_data:/var/lib/mysql
+      - ./docs/sql/V1__init_schema.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
       interval: 10s
@@ -37,6 +38,38 @@ services:
       timeout: 5s
       retries: 10
 
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: modelforge-full-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: modelforge
+      RABBITMQ_DEFAULT_PASS: modelforge123
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  minio:
+    image: pgsty/silo:latest
+    container_name: modelforge-full-minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: modelforge
+      MINIO_ROOT_PASSWORD: modelforge123
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
   backend:
     build:
       context: .
@@ -48,11 +81,25 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_started
     environment:
       SPRING_PROFILES_ACTIVE: docker
       MYSQL_DATABASE: ${MYSQL_DATABASE:-springboot_demo}
       MYSQL_USER: ${MYSQL_USER:-modelforge}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD is required}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: modelforge
+      RABBITMQ_PASSWORD: modelforge123
+      MINIO_ENABLED: "true"
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: modelforge
+      MINIO_SECRET_KEY: modelforge123
+      MINIO_BUCKET: modelforge-assets
+      NPU_RUNTIME_MODE: ${NPU_RUNTIME_MODE:-SIMULATED_CLUSTER}
       NPU_HOST: ${NPU_HOST:-your-board-ip}
       NPU_PORT: ${NPU_PORT:-22}
       NPU_USERNAME: ${NPU_USERNAME:-root}
@@ -83,6 +130,33 @@ services:
     ports:
       - "3000:80"
 
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: modelforge-full-prometheus
+    restart: unless-stopped
+    profiles: ["monitoring"]
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    image: grafana/grafana:10.4.2
+    container_name: modelforge-full-grafana
+    restart: unless-stopped
+    profiles: ["monitoring"]
+    ports:
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./docker/grafana-dashboard.json:/var/lib/grafana/dashboards/modelforge.json:ro
+
 volumes:
   mysql_data:
   redis_data:
+  rabbitmq_data:
+  minio_data:
+  grafana_data:

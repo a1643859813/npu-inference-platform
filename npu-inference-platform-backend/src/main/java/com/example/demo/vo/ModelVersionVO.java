@@ -20,6 +20,10 @@ public class ModelVersionVO {
 
     private String filePath;
 
+    private String fileSha256;
+
+    private String storageObjectKey;
+
     private Long fileSize;
 
     private BigDecimal accuracy;
@@ -41,12 +45,31 @@ public class ModelVersionVO {
                           String status,
                           LocalDateTime createdTime,
                           LocalDateTime updatedTime) {
+        this(id, modelId, versionName, format, originalFilename, filePath,
+                null, null, fileSize, accuracy, status, createdTime, updatedTime);
+    }
+
+    public ModelVersionVO(Long id,
+                          Long modelId,
+                          String versionName,
+                          String format,
+                          String originalFilename,
+                          String filePath,
+                          String fileSha256,
+                          String storageObjectKey,
+                          Long fileSize,
+                          BigDecimal accuracy,
+                          String status,
+                          LocalDateTime createdTime,
+                          LocalDateTime updatedTime) {
         this.id = id;
         this.modelId = modelId;
         this.versionName = versionName;
         this.format = format;
         this.originalFilename = originalFilename;
         this.filePath = filePath;
+        this.fileSha256 = fileSha256;
+        this.storageObjectKey = storageObjectKey;
         this.fileSize = fileSize;
         this.accuracy = accuracy;
         this.status = status;
@@ -76,6 +99,14 @@ public class ModelVersionVO {
 
     public String getFilePath() {
         return filePath;
+    }
+
+    public String getFileSha256() {
+        return fileSha256;
+    }
+
+    public String getStorageObjectKey() {
+        return storageObjectKey;
     }
 
     public Long getFileSize() {

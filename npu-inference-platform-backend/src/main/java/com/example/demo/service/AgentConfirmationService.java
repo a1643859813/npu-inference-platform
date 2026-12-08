@@ -13,6 +13,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -87,6 +89,31 @@ public class AgentConfirmationService {
                 confirmToken, toolName, riskLevel);
 
         return confirmToken;
+    }
+
+    /**
+     * 查询当前用户仍有效的 PENDING 危险操作列表（自动将已过期记录置为 EXPIRED）。
+     */
+    public List<AgentPendingConfirmationVO> listPending(Long userId) {
+        checkUser(userId);
+        List<AgentPendingConfirmation> rows = confirmationMapper.selectList(
+                new LambdaQueryWrapper<AgentPendingConfirmation>()
+                        .eq(AgentPendingConfirmation::getUserId, userId)
+                        .eq(AgentPendingConfirmation::getStatus, "PENDING")
+                        .orderByDesc(AgentPendingConfirmation::getCreatedTime)
+                        .last("LIMIT 20")
+        );
+        LocalDateTime now = LocalDateTime.now();
+        List<AgentPendingConfirmationVO> active = new ArrayList<>();
+        for (AgentPendingConfirmation row : rows) {
+            if (row.getExpireTime() != null && row.getExpireTime().isBefore(now)) {
+                row.setStatus("EXPIRED");
+                confirmationMapper.updateById(row);
+                continue;
+            }
+            active.add(toVO(row));
+        }
+        return active;
     }
 
     /**

@@ -1,12 +1,19 @@
 package com.example.demo.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import com.example.demo.common.TaskType;
 import com.example.demo.entity.DeploymentTask;
 import com.example.demo.entity.ModelVersion;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.DeploymentTaskMapper;
 import com.example.demo.mapper.ModelVersionMapper;
+import com.example.demo.runtime.InferenceRuntimeExecutor;
+import com.example.demo.runtime.RuntimeExecutorRegistry;
+import com.example.demo.runtime.RuntimeType;
+import com.example.demo.runtime.SingleInferenceExecutionResult;
 import com.example.demo.vo.DeploymentTaskVO;
 import com.example.demo.vo.NpuRemoteInferResult;
 import com.example.demo.vo.SarInferResponse;
@@ -28,37 +35,51 @@ import java.nio.file.Files;
 @Service
 public class DeploymentTaskService {
 
+    private static final Logger log = LoggerFactory.getLogger(DeploymentTaskService.class);
+
     private final DeploymentTaskMapper deploymentTaskMapper;
 
     private final ModelVersionMapper modelVersionMapper;
 
     private final NpuInferService npuInferService;
     private final TaskStatusLogService taskStatusLogService;
+    private final RuntimeExecutorRegistry runtimeExecutorRegistry;
 
     public DeploymentTaskService(DeploymentTaskMapper deploymentTaskMapper,
                                  ModelVersionMapper modelVersionMapper,
                                  NpuInferService npuInferService,
-                                 TaskStatusLogService taskStatusLogService) {
+                                 TaskStatusLogService taskStatusLogService,
+                                 RuntimeExecutorRegistry runtimeExecutorRegistry) {
         this.deploymentTaskMapper = deploymentTaskMapper;
         this.modelVersionMapper = modelVersionMapper;
         this.npuInferService = npuInferService;
         this.taskStatusLogService = taskStatusLogService;
+        this.runtimeExecutorRegistry = runtimeExecutorRegistry;
     }
 
     /**
-     * 创建并执行一次远程 SAR 推理任务。
+     * 创建并执行一次远程 SAR 推理任务（默认走配置的算力执行引擎）。
      */
     public DeploymentTaskVO runSarRemoteTask(Long userId,
                                              Long modelVersionId,
                                              MultipartFile file) {
+        return runSarRemoteTask(userId, modelVersionId, file, null);
+    }
+
+    /**
+     * 创建并执行一次 SAR 推理任务，支持指定算力执行引擎（如 SIMULATED_CLUSTER / SSH_EDGE_NPU）。
+     */
+    public DeploymentTaskVO runSarRemoteTask(Long userId,
+                                             Long modelVersionId,
+                                             MultipartFile file,
+                                             String runtimeMode) {
 
         checkUser(userId);
 
         ModelVersion modelVersion = getModelVersionAndCheckOwner(userId, modelVersionId);
+        InferenceRuntimeExecutor executor = runtimeExecutorRegistry.resolve(runtimeMode);
 
-        if (!"HXNN".equalsIgnoreCase(modelVersion.getFormat())) {
-            throw new BusinessException("当前只支持使用 HXNN 模型版本进行板端推理");
-        }
+        validateModelFormatForRuntime(modelVersion, executor.getType());
 
         if (file == null || file.isEmpty()) {
             throw new BusinessException("输入图片不能为空");
@@ -76,7 +97,7 @@ public class DeploymentTaskService {
         task.setUserId(userId);
         task.setModelId(modelVersion.getModelId());
         task.setModelVersionId(modelVersion.getId());
-        task.setTaskName("SAR远程推理-" + originalFilename);
+        task.setTaskName("SAR推理-" + originalFilename);
         task.setInputFilename(originalFilename);
         task.setStatus("RUNNING");
         task.setCreatedTime(now);
@@ -84,35 +105,62 @@ public class DeploymentTaskService {
 
         deploymentTaskMapper.insert(task);
         taskStatusLogService.record(userId, TaskType.DEPLOYMENT, task.getId(),
-                null, "RUNNING", "部署/推理任务开始执行");
+                null, "RUNNING", "部署/推理任务开始执行，runtime=" + executor.getType().name());
 
         try {
-            /**
-             * 调用真实远程 NPU 推理。
-             */
-            Path localModelFile = resolveModelVersionFilePath(modelVersion.getFilePath());
+            if (executor.getType() == RuntimeType.SSH_EDGE_NPU) {
+                Path localModelFile = resolveModelVersionFilePath(modelVersion.getFilePath());
 
-            NpuRemoteInferResult inferResult = npuInferService.remoteAnalyzeWithModel(
-                    userId,
-                    file,
-                    localModelFile,
-                    modelVersion.getOriginalFilename()
-            );
+                NpuRemoteInferResult inferResult = npuInferService.remoteAnalyzeWithModel(
+                        userId,
+                        file,
+                        localModelFile,
+                        modelVersion.getOriginalFilename()
+                );
 
-            SarInferResponse response = inferResult.getResponse();
+                SarInferResponse response = inferResult.getResponse();
 
-            task.setRemoteInputPath(inferResult.getRemoteInputPath());
-            task.setRemoteModelPath(inferResult.getRemoteModelPath());
-            task.setRemoteOutputPath(inferResult.getRemoteOutputPath());
-            task.setInferCommand(inferResult.getInferCommand());
-            task.setStdout(inferResult.getStdout());
-            task.setStderr(inferResult.getStderr());
-            task.setResultJson(inferResult.getResultJson());
+                task.setRemoteInputPath(inferResult.getRemoteInputPath());
+                task.setRemoteModelPath(inferResult.getRemoteModelPath());
+                task.setRemoteOutputPath(inferResult.getRemoteOutputPath());
+                task.setInferCommand(inferResult.getInferCommand());
+                task.setStdout(inferResult.getStdout());
+                task.setStderr(inferResult.getStderr());
+                task.setResultJson(inferResult.getResultJson());
 
-            task.setTarget(response.getTarget());
-            task.setConfidence(toBigDecimal(response.getConfidence()));
-            task.setLatencyMs(toBigDecimal(response.getLatencyMs()));
-            task.setNpuModelVersion(response.getModelVersion());
+                task.setTarget(response.getTarget());
+                task.setConfidence(toBigDecimal(response.getConfidence()));
+                task.setLatencyMs(toBigDecimal(response.getLatencyMs()));
+                task.setNpuModelVersion(response.getModelVersion());
+            } else {
+                Path localModelFile = tryResolveExistingModelFile(modelVersion.getFilePath());
+                String modelFilename = modelVersion.getOriginalFilename();
+                if (modelFilename == null || modelFilename.isBlank()) {
+                    modelFilename = "model-" + modelVersion.getId() + "." + modelVersion.getFormat().toLowerCase();
+                }
+
+                SingleInferenceExecutionResult execResult = executor.inferSingle(
+                        localModelFile,
+                        modelFilename,
+                        originalFilename,
+                        file.getBytes()
+                );
+
+                SarInferResponse response = execResult.response();
+
+                task.setRemoteInputPath("runtime://" + execResult.nodeName() + "/input/" + originalFilename);
+                task.setRemoteModelPath("runtime://" + execResult.nodeName() + "/models/" + modelFilename);
+                task.setRemoteOutputPath("runtime://" + execResult.nodeName() + "/out.json");
+                task.setInferCommand(execResult.command());
+                task.setStdout(execResult.stdout());
+                task.setStderr(execResult.stderr());
+                task.setResultJson(execResult.resultJson());
+
+                task.setTarget(response.getTarget());
+                task.setConfidence(toBigDecimal(response.getConfidence()));
+                task.setLatencyMs(toBigDecimal(response.getLatencyMs()));
+                task.setNpuModelVersion(response.getModelVersion());
+            }
 
             task.setStatus("SUCCESS");
             task.setErrorMessage(null);
@@ -134,8 +182,162 @@ public class DeploymentTaskService {
             taskStatusLogService.record(userId, TaskType.DEPLOYMENT, task.getId(),
                     "RUNNING", "FAILED", e.getMessage());
 
-            throw e;
+            if (e instanceof BusinessException be) {
+                throw be;
+            }
+            throw new BusinessException("推理任务执行失败：" + e.getMessage());
         }
+    }
+
+    /**
+     * 创建一条处于 QUEUED 状态的异步推理任务记录（供 RabbitMQ 异步调度使用）。
+     */
+    public DeploymentTask createQueuedTask(Long userId,
+                                           Long modelVersionId,
+                                           String originalFilename,
+                                           String objectKey,
+                                           String runtimeMode) {
+        checkUser(userId);
+        ModelVersion modelVersion = getModelVersionAndCheckOwner(userId, modelVersionId);
+        InferenceRuntimeExecutor executor = runtimeExecutorRegistry.resolve(runtimeMode);
+        validateModelFormatForRuntime(modelVersion, executor.getType());
+
+        String safeFilename = (originalFilename == null || originalFilename.isBlank())
+                ? "unknown.jpg"
+                : originalFilename;
+        String modelFilename = modelVersion.getOriginalFilename();
+        if (modelFilename == null || modelFilename.isBlank()) {
+            modelFilename = "model-" + modelVersion.getId() + "." + modelVersion.getFormat().toLowerCase();
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        DeploymentTask task = new DeploymentTask();
+        task.setUserId(userId);
+        task.setModelId(modelVersion.getModelId());
+        task.setModelVersionId(modelVersion.getId());
+        task.setTaskName("异步SAR推理-" + safeFilename);
+        task.setInputFilename(safeFilename);
+        task.setRemoteInputPath(objectKey);
+        task.setRemoteModelPath("runtime://" + executor.getType().name() + "/models/" + modelFilename);
+        task.setInferCommand("queued:runtime=" + executor.getType().name());
+        task.setStatus("QUEUED");
+        task.setCreatedTime(now);
+
+        deploymentTaskMapper.insert(task);
+        taskStatusLogService.record(userId, TaskType.DEPLOYMENT, task.getId(),
+                null, "QUEUED", "异步推理任务已入队，等待消费者调度，runtime=" + executor.getType().name());
+        return task;
+    }
+
+    /**
+     * 执行已入队的推理任务（由 RabbitMQ 消费者调用）。
+     */
+    public DeploymentTaskVO executeQueuedTask(Long taskId,
+                                              Long userId,
+                                              byte[] imageBytes,
+                                              String originalFilename,
+                                              String runtimeMode) {
+        DeploymentTask task = getTaskAndCheckOwner(userId, taskId);
+        ModelVersion modelVersion = getModelVersionAndCheckOwner(userId, task.getModelVersionId());
+        InferenceRuntimeExecutor executor = runtimeExecutorRegistry.resolve(runtimeMode);
+
+        LocalDateTime startedAt = LocalDateTime.now();
+        int claimed = deploymentTaskMapper.update(
+                null,
+                new LambdaUpdateWrapper<DeploymentTask>()
+                        .eq(DeploymentTask::getId, taskId)
+                        .eq(DeploymentTask::getUserId, userId)
+                        .eq(DeploymentTask::getStatus, "QUEUED")
+                        .set(DeploymentTask::getStatus, "RUNNING")
+                        .set(DeploymentTask::getStartedTime, startedAt)
+        );
+        if (claimed == 0) {
+            DeploymentTask latest = deploymentTaskMapper.selectById(taskId);
+            log.warn("Skip duplicate/non-queued deployment task execution: taskId={}, currentStatus={}",
+                    taskId, latest == null ? task.getStatus() : latest.getStatus());
+            return toVO(latest != null ? latest : task);
+        }
+
+        task.setStatus("RUNNING");
+        task.setStartedTime(startedAt);
+        taskStatusLogService.record(userId, TaskType.DEPLOYMENT, task.getId(),
+                "QUEUED", "RUNNING", "消费者CAS抢占并开始执行推理任务，runtime=" + executor.getType().name());
+
+        try {
+            Path localModelFile = tryResolveExistingModelFile(modelVersion.getFilePath());
+            String modelFilename = modelVersion.getOriginalFilename();
+            if (modelFilename == null || modelFilename.isBlank()) {
+                modelFilename = "model-" + modelVersion.getId() + "." + modelVersion.getFormat().toLowerCase();
+            }
+
+            SingleInferenceExecutionResult execResult = executor.inferSingle(
+                    localModelFile,
+                    modelFilename,
+                    originalFilename == null || originalFilename.isBlank() ? task.getInputFilename() : originalFilename,
+                    imageBytes
+            );
+
+            SarInferResponse response = execResult.response();
+            task.setRemoteModelPath("runtime://" + execResult.nodeName() + "/models/" + modelFilename);
+            task.setRemoteOutputPath("runtime://" + execResult.nodeName() + "/out.json");
+            task.setInferCommand(execResult.command());
+            task.setStdout(execResult.stdout());
+            task.setStderr(execResult.stderr());
+            task.setResultJson(execResult.resultJson());
+            task.setTarget(response.getTarget());
+            task.setConfidence(toBigDecimal(response.getConfidence()));
+            task.setLatencyMs(toBigDecimal(response.getLatencyMs()));
+            task.setNpuModelVersion(response.getModelVersion());
+            task.setStatus("SUCCESS");
+            task.setErrorMessage(null);
+            task.setFinishedTime(LocalDateTime.now());
+
+            deploymentTaskMapper.updateById(task);
+            taskStatusLogService.record(userId, TaskType.DEPLOYMENT, task.getId(),
+                    "RUNNING", "SUCCESS", "异步推理任务执行成功，node=" + execResult.nodeName());
+            return toVO(task);
+        } catch (Exception e) {
+            task.setStatus("FAILED");
+            task.setErrorMessage(e.getMessage());
+            task.setFinishedTime(LocalDateTime.now());
+            deploymentTaskMapper.updateById(task);
+            taskStatusLogService.record(userId, TaskType.DEPLOYMENT, task.getId(),
+                    "RUNNING", "FAILED", e.getMessage());
+            if (e instanceof BusinessException be) {
+                throw be;
+            }
+            throw new BusinessException("异步推理任务执行失败：" + e.getMessage());
+        }
+    }
+
+    private void validateModelFormatForRuntime(ModelVersion modelVersion, RuntimeType runtimeType) {
+        String format = modelVersion.getFormat();
+        if (runtimeType == RuntimeType.SSH_EDGE_NPU) {
+            if (!"HXNN".equalsIgnoreCase(format)) {
+                throw new BusinessException("当前 SSH 板端引擎只支持使用 HXNN 模型版本进行推理");
+            }
+            return;
+        }
+        if (format == null || (!"HXNN".equalsIgnoreCase(format)
+                && !"ONNX".equalsIgnoreCase(format)
+                && !"PTH".equalsIgnoreCase(format))) {
+            throw new BusinessException("不支持的模型格式：" + format);
+        }
+    }
+
+    private Path tryResolveExistingModelFile(String relativePath) {
+        if (relativePath == null || relativePath.isBlank() || modelStorageDir == null || modelStorageDir.isBlank()) {
+            return null;
+        }
+        try {
+            Path rootDir = Paths.get(modelStorageDir).toAbsolutePath().normalize();
+            Path filePath = rootDir.resolve(relativePath).normalize();
+            if (filePath.startsWith(rootDir) && Files.exists(filePath)) {
+                return filePath;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     /**

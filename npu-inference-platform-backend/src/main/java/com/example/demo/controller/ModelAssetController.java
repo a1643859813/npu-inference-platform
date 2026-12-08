@@ -1,5 +1,6 @@
 package com.example.demo.controller;
 
+import com.example.demo.audit.AuditLog;
 import com.example.demo.common.Result;
 import com.example.demo.dto.CreateModelRequest;
 import com.example.demo.dto.UpdateModelRequest;
@@ -86,6 +87,7 @@ public class ModelAssetController {
      * DELETE /models/{id}
      */
     @DeleteMapping("/{id}")
+    @AuditLog(module = "MODEL_ASSET", action = "DELETE_MODEL")
     public Result<Void> delete(@PathVariable("id") Long id,
                                HttpServletRequest request) {
 

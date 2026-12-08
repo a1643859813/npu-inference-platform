@@ -10,6 +10,8 @@ import com.example.demo.vo.ChunkVO;
 import com.example.demo.vo.DocumentDetailVO;
 import com.example.demo.vo.DocumentVO;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.ai.document.Document;
@@ -25,17 +27,24 @@ import java.util.stream.Collectors;
 @Service
 public class DocumentService {
 
+    private static final Logger log = LoggerFactory.getLogger(DocumentService.class);
+
     private final KnowledgeDocumentMapper documentMapper;
     private final KnowledgeChunkMapper chunkMapper;
     private final VectorStore vectorStore;
     private final FileTextExtractor fileTextExtractor;
+    private final RagIndexService ragIndexService;
+
     public DocumentService(KnowledgeDocumentMapper documentMapper,
                            KnowledgeChunkMapper chunkMapper,
-                           VectorStore vectorStore,FileTextExtractor fileTextExtractor) {
+                           VectorStore vectorStore,
+                           FileTextExtractor fileTextExtractor,
+                           RagIndexService ragIndexService) {
         this.documentMapper = documentMapper;
         this.chunkMapper = chunkMapper;
         this.vectorStore = vectorStore;
         this.fileTextExtractor = fileTextExtractor;
+        this.ragIndexService = ragIndexService;
     }
 
     /**
@@ -101,8 +110,14 @@ public class DocumentService {
 
                 Document aiDocument = new Document(chunkText, metadata);
 
-                vectorStore.add(List.of(aiDocument));
+                try {
+                    vectorStore.add(List.of(aiDocument));
+                } catch (Exception e) {
+                    log.warn("SimpleVectorStore add skipped (fallback to MySQL vector index): {}", e.getMessage());
+                }
             }
+
+            ragIndexService.reindexDocument(userId, document.getId());
 
             return document.getId();
 

@@ -1,6 +1,9 @@
 package com.example.demo.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import com.example.demo.common.TaskType;
 import com.example.demo.config.ModelConversionProperties;
 import com.example.demo.dto.CreateModelConversionTaskRequest;
@@ -9,7 +12,15 @@ import com.example.demo.entity.ModelVersion;
 import com.example.demo.exception.BusinessException;
 import com.example.demo.mapper.ModelConversionTaskMapper;
 import com.example.demo.mapper.ModelVersionMapper;
+import com.example.demo.runtime.ConversionExecutionResult;
+import com.example.demo.runtime.InferenceRuntimeExecutor;
+import com.example.demo.runtime.RuntimeExecutorRegistry;
+import com.example.demo.runtime.RuntimeType;
+import com.example.demo.storage.MinioStorageService;
+import com.example.demo.storage.StoredObjectVO;
 import com.example.demo.vo.ModelConversionTaskVO;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -30,12 +41,15 @@ import java.util.stream.Collectors;
 @Service
 public class ModelConversionTaskService {
 
+    private static final Logger log = LoggerFactory.getLogger(ModelConversionTaskService.class);
     private static final DateTimeFormatter TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
     private final ModelConversionTaskMapper modelConversionTaskMapper;
     private final ModelVersionMapper modelVersionMapper;
     private final ModelConversionProperties modelConversionProperties;
     private final TaskStatusLogService taskStatusLogService;
+    private final RuntimeExecutorRegistry runtimeExecutorRegistry;
+    private final MinioStorageService minioStorageService;
 
     @Value("${model.storage-dir}")
     private String modelStorageDir;
@@ -43,23 +57,53 @@ public class ModelConversionTaskService {
     public ModelConversionTaskService(ModelConversionTaskMapper modelConversionTaskMapper,
                                       ModelVersionMapper modelVersionMapper,
                                       ModelConversionProperties modelConversionProperties,
-                                      TaskStatusLogService taskStatusLogService) {
+                                      TaskStatusLogService taskStatusLogService,
+                                      RuntimeExecutorRegistry runtimeExecutorRegistry) {
+        this(modelConversionTaskMapper, modelVersionMapper, modelConversionProperties,
+                taskStatusLogService, runtimeExecutorRegistry, (MinioStorageService) null);
+    }
+
+    @Autowired
+    public ModelConversionTaskService(ModelConversionTaskMapper modelConversionTaskMapper,
+                                      ModelVersionMapper modelVersionMapper,
+                                      ModelConversionProperties modelConversionProperties,
+                                      TaskStatusLogService taskStatusLogService,
+                                      RuntimeExecutorRegistry runtimeExecutorRegistry,
+                                      ObjectProvider<MinioStorageService> minioStorageServiceProvider) {
+        this(modelConversionTaskMapper, modelVersionMapper, modelConversionProperties,
+                taskStatusLogService, runtimeExecutorRegistry,
+                minioStorageServiceProvider == null ? null : minioStorageServiceProvider.getIfAvailable());
+    }
+
+    public ModelConversionTaskService(ModelConversionTaskMapper modelConversionTaskMapper,
+                                      ModelVersionMapper modelVersionMapper,
+                                      ModelConversionProperties modelConversionProperties,
+                                      TaskStatusLogService taskStatusLogService,
+                                      RuntimeExecutorRegistry runtimeExecutorRegistry,
+                                      MinioStorageService minioStorageService) {
         this.modelConversionTaskMapper = modelConversionTaskMapper;
         this.modelVersionMapper = modelVersionMapper;
         this.modelConversionProperties = modelConversionProperties;
         this.taskStatusLogService = taskStatusLogService;
+        this.runtimeExecutorRegistry = runtimeExecutorRegistry;
+        this.minioStorageService = minioStorageService;
     }
 
     public ModelConversionTaskVO createAndRun(Long userId, CreateModelConversionTaskRequest request) {
         checkUser(userId);
 
+        InferenceRuntimeExecutor executor = runtimeExecutorRegistry.resolve(null);
+        boolean simulatedRuntime = executor.getType() == RuntimeType.SIMULATED_CLUSTER;
+
         ModelVersion sourceVersion = getSourceVersionAndCheckOwner(userId, request.getSourceModelVersionId());
-        ConversionPlan plan = buildConversionPlan(sourceVersion, request);
+        ConversionPlan plan = buildConversionPlan(sourceVersion, request, !simulatedRuntime);
 
         Path sourcePath = resolveModelVersionPath(sourceVersion.getFilePath());
         Path outputPath = resolveOutputPath(sourceVersion.getModelId(), plan.outputFilename);
         String outputRelativePath = "model-" + sourceVersion.getModelId() + "/" + outputPath.getFileName();
-        String actualCommand = buildCommand(plan.commandTemplate, sourcePath, outputPath);
+        String actualCommand = simulatedRuntime
+                ? "sim-converter --type " + plan.conversionType + " --input " + sourcePath.getFileName() + " --output " + outputPath.getFileName()
+                : buildCommand(plan.commandTemplate, sourcePath, outputPath);
 
         LocalDateTime now = LocalDateTime.now();
         ModelConversionTask task = new ModelConversionTask();
@@ -83,10 +127,27 @@ public class ModelConversionTaskService {
 
         modelConversionTaskMapper.insert(task);
         taskStatusLogService.record(userId, TaskType.CONVERSION, task.getId(),
-                null, "RUNNING", "模型转换任务开始执行");
+                null, "RUNNING", "模型转换任务开始执行，runtime=" + executor.getType().name());
 
         try {
-            CommandResult result = executeCommand(actualCommand, resolveWorkingDir(), getTimeoutSeconds());
+            CommandResult result;
+            if (simulatedRuntime) {
+                ConversionExecutionResult convResult = executor.convertModel(
+                        sourcePath,
+                        outputPath,
+                        plan.conversionType,
+                        plan.targetFormat
+                );
+                task.setActualCommand(convResult.command());
+                result = new CommandResult(
+                        convResult.exitCode(),
+                        convResult.stdout(),
+                        convResult.stderr(),
+                        convResult.timeout()
+                );
+            } else {
+                result = executeCommand(actualCommand, resolveWorkingDir(), getTimeoutSeconds());
+            }
 
             task.setExitCode(result.exitCode);
             task.setStdout(result.stdout);
@@ -135,6 +196,149 @@ public class ModelConversionTaskService {
         }
     }
 
+    /**
+     * 创建处于 QUEUED 状态的异步模型转换任务（供 RabbitMQ 异步调度使用）。
+     */
+    public ModelConversionTask createQueuedTask(Long userId, CreateModelConversionTaskRequest request) {
+        checkUser(userId);
+        InferenceRuntimeExecutor executor = runtimeExecutorRegistry.resolve(null);
+        boolean simulatedRuntime = executor.getType() == RuntimeType.SIMULATED_CLUSTER;
+
+        ModelVersion sourceVersion = getSourceVersionAndCheckOwner(userId, request.getSourceModelVersionId());
+        ConversionPlan plan = buildConversionPlan(sourceVersion, request, !simulatedRuntime);
+
+        Path sourcePath = resolveModelVersionPath(sourceVersion.getFilePath());
+        Path outputPath = resolveOutputPath(sourceVersion.getModelId(), plan.outputFilename);
+        String outputRelativePath = "model-" + sourceVersion.getModelId() + "/" + outputPath.getFileName();
+        String actualCommand = simulatedRuntime
+                ? "sim-converter --type " + plan.conversionType + " --input " + sourcePath.getFileName() + " --output " + outputPath.getFileName()
+                : buildCommand(plan.commandTemplate, sourcePath, outputPath);
+
+        LocalDateTime now = LocalDateTime.now();
+        ModelConversionTask task = new ModelConversionTask();
+        task.setUserId(userId);
+        task.setModelId(sourceVersion.getModelId());
+        task.setSourceModelVersionId(sourceVersion.getId());
+        task.setTaskName(resolveTaskName(request.getTaskName(), plan.conversionType));
+        task.setConversionType(plan.conversionType);
+        task.setSourceFormat(sourceVersion.getFormat().toUpperCase());
+        task.setTargetFormat(plan.targetFormat);
+        task.setTargetVersionName(request.getTargetVersionName().trim());
+        task.setOutputFilename(outputPath.getFileName().toString());
+        task.setOutputRelativePath(outputRelativePath);
+        task.setCommandTemplate(plan.commandTemplate);
+        task.setActualCommand(actualCommand);
+        task.setWorkingDir(resolveWorkingDir().toString());
+        task.setStatus("QUEUED");
+        task.setCreatedTime(now);
+        task.setUpdatedTime(now);
+
+        modelConversionTaskMapper.insert(task);
+        taskStatusLogService.record(userId, TaskType.CONVERSION, task.getId(),
+                null, "QUEUED", "模型转换任务已入队，等待消费者调度，runtime=" + executor.getType().name());
+        return task;
+    }
+
+    /**
+     * 执行已入队的模型转换任务（由 RabbitMQ 消费者调用）。
+     */
+    public ModelConversionTaskVO executeQueuedTask(Long taskId, Long userId) {
+        ModelConversionTask task = getTaskAndCheckOwner(userId, taskId);
+        ModelVersion sourceVersion = getSourceVersionAndCheckOwner(userId, task.getSourceModelVersionId());
+        InferenceRuntimeExecutor executor = runtimeExecutorRegistry.resolve(null);
+        boolean simulatedRuntime = executor.getType() == RuntimeType.SIMULATED_CLUSTER;
+
+        LocalDateTime startedAt = LocalDateTime.now();
+        int claimed = modelConversionTaskMapper.update(
+                null,
+                new LambdaUpdateWrapper<ModelConversionTask>()
+                        .eq(ModelConversionTask::getId, taskId)
+                        .eq(ModelConversionTask::getUserId, userId)
+                        .eq(ModelConversionTask::getStatus, "QUEUED")
+                        .set(ModelConversionTask::getStatus, "RUNNING")
+                        .set(ModelConversionTask::getStartedTime, startedAt)
+                        .set(ModelConversionTask::getUpdatedTime, startedAt)
+        );
+        if (claimed == 0) {
+            ModelConversionTask latest = modelConversionTaskMapper.selectById(taskId);
+            log.warn("Skip duplicate/non-queued conversion task execution: taskId={}, currentStatus={}",
+                    taskId, latest == null ? task.getStatus() : latest.getStatus());
+            return toVO(latest != null ? latest : task);
+        }
+
+        task.setStatus("RUNNING");
+        task.setStartedTime(startedAt);
+        task.setUpdatedTime(startedAt);
+        taskStatusLogService.record(userId, TaskType.CONVERSION, task.getId(),
+                "QUEUED", "RUNNING", "消费者CAS抢占并开始执行模型转换，runtime=" + executor.getType().name());
+
+        try {
+            Path sourcePath = resolveModelVersionPath(sourceVersion.getFilePath());
+            Path outputPath = resolveOutputPath(sourceVersion.getModelId(), task.getOutputFilename());
+
+            CommandResult result;
+            if (simulatedRuntime) {
+                ConversionExecutionResult convResult = executor.convertModel(
+                        sourcePath,
+                        outputPath,
+                        task.getConversionType(),
+                        task.getTargetFormat()
+                );
+                task.setActualCommand(convResult.command());
+                result = new CommandResult(
+                        convResult.exitCode(),
+                        convResult.stdout(),
+                        convResult.stderr(),
+                        convResult.timeout()
+                );
+            } else {
+                result = executeCommand(task.getActualCommand(), resolveWorkingDir(), getTimeoutSeconds());
+            }
+
+            task.setExitCode(result.exitCode);
+            task.setStdout(result.stdout);
+            task.setStderr(result.stderr);
+
+            if (result.timeout) {
+                markFailed(task, "模型转换命令执行超时");
+                throw new BusinessException("模型转换命令执行超时");
+            }
+            if (result.exitCode == null || result.exitCode != 0) {
+                markFailed(task, "模型转换命令执行失败，exitCode=" + result.exitCode);
+                throw new BusinessException("模型转换命令执行失败，exitCode=" + result.exitCode);
+            }
+            if (!Files.exists(outputPath)) {
+                markFailed(task, "模型转换命令执行成功，但输出文件不存在：" + outputPath);
+                throw new BusinessException("模型转换输出文件不存在：" + outputPath);
+            }
+
+            ModelVersion outputVersion = createOutputModelVersion(
+                    userId,
+                    sourceVersion,
+                    task.getTargetFormat(),
+                    task.getTargetVersionName(),
+                    outputPath,
+                    task.getOutputRelativePath()
+            );
+
+            task.setOutputModelVersionId(outputVersion.getId());
+            task.setStatus("SUCCESS");
+            task.setErrorMessage(null);
+            task.setFinishedTime(LocalDateTime.now());
+            task.setUpdatedTime(LocalDateTime.now());
+            modelConversionTaskMapper.updateById(task);
+            taskStatusLogService.record(userId, TaskType.CONVERSION, task.getId(),
+                    "RUNNING", "SUCCESS", "异步模型转换任务执行成功");
+            return toVO(task);
+        } catch (BusinessException e) {
+            markFailed(task, e.getMessage());
+            throw e;
+        } catch (Exception e) {
+            markFailed(task, "异步模型转换任务执行失败：" + e.getMessage());
+            throw new BusinessException("异步模型转换任务执行失败：" + e.getMessage());
+        }
+    }
+
     public List<ModelConversionTaskVO> list(Long userId, String status, String conversionType) {
         checkUser(userId);
 
@@ -167,7 +371,8 @@ public class ModelConversionTaskService {
     }
 
     private ConversionPlan buildConversionPlan(ModelVersion sourceVersion,
-                                               CreateModelConversionTaskRequest request) {
+                                               CreateModelConversionTaskRequest request,
+                                               boolean strictResNet18Filename) {
         String conversionType = normalizeConversionType(request.getConversionType());
         String sourceFormat = sourceVersion.getFormat() == null ? "" : sourceVersion.getFormat().toUpperCase();
 
@@ -175,7 +380,9 @@ public class ModelConversionTaskService {
             if (!"PTH".equals(sourceFormat)) {
                 throw new BusinessException("PTH_TO_ONNX 要求源模型格式为 PTH");
             }
-            validateResNet18PthFilename(sourceVersion);
+            if (strictResNet18Filename) {
+                validateResNet18PthFilename(sourceVersion);
+            }
             String outputFilename = requireExtension(request.getOutputFilename(), ".onnx");
             return new ConversionPlan(
                     conversionType,
@@ -224,6 +431,20 @@ public class ModelConversionTaskService {
                                                   String targetVersionName,
                                                   Path outputPath,
                                                   String outputRelativePath) throws Exception {
+        byte[] outputBytes = Files.readAllBytes(outputPath);
+        String sha256 = MinioStorageService.sha256Hex(outputBytes);
+        String storageObjectKey = null;
+        if (minioStorageService != null && minioStorageService.isEnabled()) {
+            StoredObjectVO stored = minioStorageService.uploadContentAddressed(
+                    "models/sha256",
+                    outputPath.getFileName().toString(),
+                    outputBytes,
+                    "application/octet-stream"
+            );
+            sha256 = stored.sha256();
+            storageObjectKey = stored.objectKey();
+        }
+
         ModelVersion version = new ModelVersion();
         version.setUserId(userId);
         version.setModelId(sourceVersion.getModelId());
@@ -231,6 +452,8 @@ public class ModelConversionTaskService {
         version.setFormat(targetFormat);
         version.setOriginalFilename(outputPath.getFileName().toString());
         version.setFilePath(outputRelativePath);
+        version.setFileSha256(sha256);
+        version.setStorageObjectKey(storageObjectKey);
         version.setFileSize(Files.size(outputPath));
         version.setAccuracy((BigDecimal) null);
         version.setStatus("CONVERTED");

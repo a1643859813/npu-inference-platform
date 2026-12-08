@@ -110,7 +110,7 @@ public class NpuInferService {
             /**
              * 4. 构造远程推理命令。
              */
-            String command = buildInferCommand( remoteOutputPath,remoteInputPath,remoteOutputPath);
+            String command = buildInferCommand(remoteModelPath, remoteInputPath, remoteOutputPath);
 
             /**
              * 5. 执行远程命令。

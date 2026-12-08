@@ -1,0 +1,133 @@
+{
+  "environment": {
+    "timestamp": "2026-12-07T14:36:02.198Z",
+    "os": "Windows_NT 10.0.26200 (x64)",
+    "cpu": "AMD Ryzen 7 5800H with Radeon Graphics         ",
+    "logicalCores": 16,
+    "totalMemoryGb": 15.9,
+    "nodeVersion": "v24.14.0",
+    "baseUrl": "http://127.0.0.1:8080"
+  },
+  "scenarios": {
+    "s1_cacheAsideHotRead": {
+      "coldMissMs": 8.47,
+      "hotRead": {
+        "totalRequests": 2000,
+        "successBizCount": 2000,
+        "non200BizCount": 0,
+        "http5xxOrNetErrorCount": 0,
+        "totalDurationMs": 973.9,
+        "qps": 2053.61,
+        "avgMs": 24.09,
+        "p50Ms": 19.48,
+        "p95Ms": 53.97,
+        "p99Ms": 69.1,
+        "maxMs": 81.07
+      },
+      "uncachedList": {
+        "totalRequests": 500,
+        "successBizCount": 500,
+        "non200BizCount": 0,
+        "http5xxOrNetErrorCount": 0,
+        "totalDurationMs": 187.29,
+        "qps": 2669.65,
+        "avgMs": 9.15,
+        "p50Ms": 8.29,
+        "p95Ms": 15.51,
+        "p99Ms": 17.83,
+        "maxMs": 19.99
+      },
+      "qpsSpeedupRatio": 0.77
+    },
+    "s2_cachePenetration": {
+      "totalRequests": 1000,
+      "successBizCount": 0,
+      "non200BizCount": 1000,
+      "http5xxOrNetErrorCount": 0,
+      "totalDurationMs": 241.25,
+      "qps": 4145.07,
+      "avgMs": 11.95,
+      "p50Ms": 9.06,
+      "p95Ms": 32.04,
+      "p99Ms": 51,
+      "maxMs": 53.03
+    },
+    "s3_luaRateLimiter": {
+      "limitConfigured": "20 req / 60s",
+      "burstTotal": 40,
+      "acceptedCount": 20,
+      "rejectedCount": 20,
+      "http5xxCount": 0,
+      "stats": {
+        "totalRequests": 40,
+        "successBizCount": 20,
+        "non200BizCount": 20,
+        "http5xxOrNetErrorCount": 0,
+        "totalDurationMs": 290.79,
+        "qps": 137.56,
+        "avgMs": 156.08,
+        "p50Ms": 99.26,
+        "p95Ms": 282.71,
+        "p99Ms": 289.41,
+        "maxMs": 289.41
+      }
+    },
+    "s4_setnxIdempotency": {
+      "burstTotal": 30,
+      "acceptedCount": 1,
+      "rejectedCount": 29,
+      "http5xxCount": 0,
+      "stats": {
+        "totalRequests": 30,
+        "successBizCount": 1,
+        "non200BizCount": 29,
+        "http5xxOrNetErrorCount": 0,
+        "totalDurationMs": 108.64,
+        "qps": 276.14,
+        "avgMs": 57.57,
+        "p50Ms": 56.24,
+        "p95Ms": 60.89,
+        "p99Ms": 108.41,
+        "maxMs": 108.41
+      }
+    },
+    "s5_rabbitmqAsyncPipeline": {
+      "totalJobs": 54,
+      "completedSuccess": 54,
+      "totalDrainMs": 5384.68,
+      "endToEndThroughputJobsPerSec": 10.03,
+      "submitStats": {
+        "totalRequests": 54,
+        "successBizCount": 54,
+        "non200BizCount": 0,
+        "http5xxOrNetErrorCount": 0,
+        "totalDurationMs": 568.76,
+        "qps": 94.94,
+        "avgMs": 166.44,
+        "p50Ms": 171.37,
+        "p95Ms": 220.13,
+        "p99Ms": 246.64,
+        "maxMs": 246.64
+      },
+      "prometheusDeltas": {
+        "submittedDelta": 54,
+        "completedDelta": 54,
+        "durationCountDelta": 54
+      }
+    },
+    "s6_minioSha256Dedup": {
+      "payloadBytesPerUpload": 2097152,
+      "uploadCount": 10,
+      "logicalTotalMb": 20,
+      "physicalStoredMb": 2,
+      "storageSavedPercent": 90,
+      "sha256": "c7dc40e47d42059b07cdef0bb2759b58d859b995006b48acff6f003ffc829b64",
+      "storageObjectKey": "models/sha256/c7dc40e47d42059b07cdef0bb2759b58d859b995006b48acff6f003ffc829b64.pth",
+      "coldUploadMs": 172.73,
+      "dedupHitAvgMs": 82.88,
+      "dedupHitP95Ms": 89.11,
+      "prometheusUploadsDelta": 10,
+      "prometheusDedupHitsDelta": 9
+    }
+  }
+}

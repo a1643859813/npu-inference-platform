@@ -1,5 +1,6 @@
 package com.example.demo.controller;
 
+import com.example.demo.audit.AuditLog;
 import com.example.demo.common.Result;
 import com.example.demo.dto.UpdateModelVersionRequest;
 import com.example.demo.service.ModelVersionService;
@@ -91,6 +92,21 @@ public class ModelVersionController {
     }
 
     /**
+     * 获取模型版本 MinIO 预签名下载链接。
+     *
+     * GET /models/versions/{versionId}/download-url
+     */
+    @GetMapping("/models/versions/{versionId}/download-url")
+    public Result<String> downloadUrl(
+            @PathVariable("versionId") Long versionId,
+            HttpServletRequest request) {
+
+        Long currentUserId = (Long) request.getAttribute("currentUserId");
+
+        return Result.success(modelVersionService.getDownloadUrl(currentUserId, versionId));
+    }
+
+    /**
      * 修改模型版本元信息。
      *
      * PUT /model-versions/{versionId}
@@ -116,6 +132,7 @@ public class ModelVersionController {
      * DELETE /model-versions/{versionId}
      */
     @DeleteMapping("/model-versions/{versionId}")
+    @AuditLog(module = "MODEL_ASSET", action = "DELETE_VERSION")
     public Result<Void> delete(
             @PathVariable("versionId") Long versionId,
             HttpServletRequest request) {

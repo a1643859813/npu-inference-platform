@@ -4,7 +4,7 @@
     <div class="auth-card fade-in-up">
       <div class="auth-header">
         <svg viewBox="0 0 32 32" width="36" height="36" style="margin-bottom:12px"><defs><linearGradient id="rl" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#6366f1"/><stop offset="100%" stop-color="#06b6d4"/></linearGradient></defs><rect x="2" y="2" width="12" height="12" rx="3" fill="url(#rl)" opacity=".9"/><rect x="18" y="2" width="12" height="12" rx="3" fill="url(#rl)" opacity=".6"/><rect x="2" y="18" width="12" height="12" rx="3" fill="url(#rl)" opacity=".6"/><rect x="18" y="18" width="12" height="12" rx="3" fill="url(#rl)" opacity=".9"/></svg>
-        <h1>创建账号</h1><p>加入 Nova Admin</p>
+        <h1>创建账号</h1><p>加入 ModelForge</p>
       </div>
       <el-form ref="f" :model="m" :rules="r">
         <el-form-item prop="name"><el-input v-model="m.name" placeholder="用户名" size="large" :prefix-icon="User" /></el-form-item>

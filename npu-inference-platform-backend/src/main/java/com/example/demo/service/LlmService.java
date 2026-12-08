@@ -42,6 +42,10 @@ public class LlmService {
      * @return 模型回答文本
      */
     public String chat(String systemPrompt, String userPrompt) {
+        if (EmbeddingService.isPlaceholderKey(apiKey)) {
+            return "【本地降级回复】当前未配置 DEEPSEEK_API_KEY，已跳过远程调用。收到提示词摘要："
+                    + (userPrompt == null ? "" : userPrompt.substring(0, Math.min(userPrompt.length(), 120)));
+        }
 
         try {
             Map<String, Object> body = Map.of(

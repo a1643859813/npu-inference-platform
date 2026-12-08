@@ -39,6 +39,7 @@ public class DeploymentTaskController {
     public Result<DeploymentTaskVO> runSarRemote(
             @RequestParam("modelVersionId") Long modelVersionId,
             @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "runtimeMode", required = false) String runtimeMode,
             HttpServletRequest request) {
 
         Long currentUserId = (Long) request.getAttribute("currentUserId");
@@ -46,7 +47,8 @@ public class DeploymentTaskController {
         return Result.success(deploymentTaskService.runSarRemoteTask(
                 currentUserId,
                 modelVersionId,
-                file
+                file,
+                runtimeMode
         ));
     }
 

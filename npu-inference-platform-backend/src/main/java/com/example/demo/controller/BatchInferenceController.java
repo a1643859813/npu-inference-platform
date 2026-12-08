@@ -34,6 +34,7 @@ public class BatchInferenceController {
             @RequestParam("modelVersionId") Long modelVersionId,
             @RequestParam(value = "taskName", required = false) String taskName,
             @RequestParam("files") List<MultipartFile> files,
+            @RequestParam(value = "runtimeMode", required = false) String runtimeMode,
             HttpServletRequest request) {
 
         Long currentUserId = (Long) request.getAttribute("currentUserId");
@@ -42,7 +43,8 @@ public class BatchInferenceController {
                 currentUserId,
                 modelVersionId,
                 taskName,
-                files
+                files,
+                runtimeMode
         ));
     }
 
