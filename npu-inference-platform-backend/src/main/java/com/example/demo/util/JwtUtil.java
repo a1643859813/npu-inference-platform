@@ -1,6 +1,7 @@
 package com.example.demo.util;
 
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 
@@ -14,7 +15,13 @@ public class JwtUtil {
 
     private static final long EXPIRE_TIME = 2 * 60 * 60 * 1000L;
 
-    private static SecretKey getSecretKey() {
+    private static final SecretKey SECRET_KEY = initSecretKey();
+
+    private static final JwtParser JWT_PARSER = Jwts.parser()
+            .verifyWith(SECRET_KEY)
+            .build();
+
+    private static SecretKey initSecretKey() {
         String envSecret = System.getenv("JWT_SECRET");
         String resolved = (envSecret != null && envSecret.getBytes(StandardCharsets.UTF_8).length >= 32)
                 ? envSecret
@@ -37,13 +44,12 @@ public class JwtUtil {
                 .claim("role", normalizedRole)
                 .issuedAt(now)
                 .expiration(expireTime)
-                .signWith(getSecretKey())
+                .signWith(SECRET_KEY)
                 .compact();
     }
+
     public static Claims parseToken(String token) {
-        return Jwts.parser()
-                .verifyWith(getSecretKey())
-                .build()
+        return JWT_PARSER
                 .parseSignedClaims(token)
                 .getPayload();
     }

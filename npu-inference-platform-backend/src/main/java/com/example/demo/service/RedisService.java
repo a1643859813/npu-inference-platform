@@ -5,6 +5,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
+import java.util.List;
 
 /**
  * Redis 操作封装类。
@@ -51,6 +52,16 @@ public class RedisService {
      */
     public String get(String key) {
         return stringRedisTemplate.opsForValue().get(key);
+    }
+
+    /**
+     * 批量读取多个 key，减少往返次数（单次 RTT）。
+     */
+    public List<String> multiGet(List<String> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return List.of();
+        }
+        return stringRedisTemplate.opsForValue().multiGet(keys);
     }
 
     /**

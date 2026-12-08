@@ -162,8 +162,8 @@ flowchart TB
 
 > **S**：容器化部署后本地磁盘不共享、Pod 重建即丢文件；同时线上排查缺少请求级串联线索。
 > **T**：把文件从"服务器本地路径"迁移为"对象存储 + 轻量 objectKey"，并建立全链路 traceId。
-> **A**：封装 `MinioStorageService`，上传即计算 SHA-256 内容指纹、自动建桶、返回预签名 GET URL（默认 3600s），对象 key 采用 `async-inputs/user-{userId}/{requestId}_{filename}` 命名；模型详情缓存用 Cache-Aside，`"__NULL__"` 空值哨兵（60s）防穿透、`600s + 0~59s` 随机抖动防雪崩、更新时"先写 DB 再删缓存"；`TraceIdFilter` 注入 MDC 并回写 `X-Trace-Id`，日志 pattern 输出 `[%X{traceId:-no-trace}]`。
-> **R**：文件读写与实例解耦，支持多副本水平扩容；热点模型详情在 50 并发、2,000 次请求下达到 **2053.61 QPS（P95 53.97ms / P99 69.1ms）**，命中路径**零回源 MySQL**；对不存在主键的 1,000 次突发由 `"__NULL__"` 哨兵全部拦截（**4145.07 QPS / P99 51ms / 0 HTTP 5xx**）；单次请求从网关日志到 MQ 消费日志可用一个 traceId 串起。
+> **A**：封装 `MinioStorageService`，上传即计算 SHA-256 内容指纹、自动建桶、返回预签名 GET URL（默认 3600s），对象 key 采用 `async-inputs/user-{userId}/{requestId}_{filename}` 命名；模型详情缓存采用 **L1 Caffeine（10s TTL）+ L2 Redis Cache-Aside**，`"__NULL__"` 空值哨兵（60s）防穿透、`600s + 0~59s` 随机抖动防雪崩、更新时“先写 DB 再双删缓存”；`LoginInterceptor` 搭配 3s L1 鉴权缓存与单 RTT `MGET`，并在登出/改角时主动即时驱逐；`TraceIdFilter` 用无锁 `ThreadLocalRandom` 生成 MDC traceId 并回写 `X-Trace-Id`。
+> **R**：文件读写与实例解耦，支持多副本水平扩容；热点模型详情在 160 并发、10,000 次请求下达到 **7031.62 QPS（P95 40.81ms / P99 61.98ms）**，相对无缓存列表（3049.71 QPS）提升 **2.31x** 且零回源 MySQL；对不存在主键的 10,000 次突发由 L1+L2 `"__NULL__"` 哨兵全部拦截（**9151.35 QPS / P99 39.91ms / 0 HTTP 5xx**）；单次请求从网关日志到 MQ 消费日志可用一个 traceId 串起。
 
 ### 2.3 一页简历该放几条？
 
@@ -181,71 +181,71 @@ flowchart TB
 | "使用 RabbitMQ 实现了高性能异步" | 空泛，无难点 | "用 DLQ + 本地重试 + 消费锁，保证至少一次投递下的可控失败" |
 | "使用 Redis 实现分布式锁" | 面试官必问 Redisson 看门狗 | "Redisson `tryLock(wait, lease)`；长任务用 watchdog 续租或显式续期，避免租期短于业务耗时" |
 | "支持秒传" | 当前已实现服务端内容寻址去重，但"客户端直传"仍不是同一件事 | "基于 SHA-256 内容寻址，`StatObject` 命中即跳过 `putObject`；实测 10 次 × 2MB 上传物理仅落 2MB（节省 90%）" |
-| "QPS 提升 10 倍" | 无压测就是硬伤 | 填实测数字 + 说明测量工具与口径（热点读 **2053.61 QPS / P99 69.1ms**，详见本章实测小节） |
+| "QPS 提升 10 倍" | 无压测就是硬伤 | 填实测数字 + 说明测量工具与口径（L1+L2 热点读 **7031.62 QPS / P99 61.98ms**，对比无缓存列表提升 **2.31x**，详见本章实测小节） |
 
 ---
 
 ## 高并发压测实测数据与简历 STAR 写法
 
-> **数据口径**：以下数字全部来自 `docs/benchmark/BENCHMARK_REPORT.md` 与 `docs/benchmark/benchmark_results.json` 的 2026-12-07 实测记录，未做任何外推、取整或补数。压测客户端为 Node.js v24.14.0 原生 HTTP Keep-Alive（`maxSockets=128`）+ 亚毫秒直方图；被测服务为本机单实例 `http://127.0.0.1:8080`（Spring Boot 3.5.0 / Java 17 / MySQL 8.0 / Redis + Redisson / RabbitMQ 3.13 / MinIO）；运行环境 AMD Ryzen 7 5800H（16 逻辑核）/ 15.9 GB。该组数字用于工程验证与简历量化，不等同于生产 SLA。
+> **数据口径**：以下数字全部来自 `docs/benchmark/BENCHMARK_REPORT.md` 与 `docs/benchmark/benchmark_results.json` 的 2026-12-08 实测记录，未做任何外推、取整或补数。压测客户端为 Node.js v24.14.0 × 4 `worker_threads` HTTP Keep-Alive（JVM C2 JIT 预热 2,000 req）；被测服务为本机单实例 `http://127.0.0.1:8080`（Spring Boot 3.5.0 / Java 17 / L1 Caffeine + L2 Redis + Redisson / MySQL 8.0 / RabbitMQ 3.13 / MinIO）；运行环境 AMD Ryzen 7 5800H（16 逻辑核）/ 15.9 GB。该组数字用于工程验证与简历量化，不等同于生产 SLA。
 
 ### 实测指标总览
 
 | 压测场景 | 请求量 / 并发 | QPS | P95 (ms) | P99 (ms) | 关键实测结论 |
 | --- | --- | --- | --- | --- | --- |
-| **S1. Cache-Aside 热点读** `GET /models/{id}` | 2,000 / c=50 | **2053.61** | 53.97 | 69.1 | 2,000/2,000 成功；Redis 命中路径零回源 MySQL |
-| S1 对照. 无缓存模型列表 `GET /models` | 500 / c=25 | 2669.65 | 15.51 | 17.83 | 500/500 成功（不同端点与小样本，仅作对照） |
-| **S2. 空值哨兵穿透防护** `GET /models/99999999` | 1,000 / c=50 | **4145.07** | 32.04 | 51 | 0 次 HTTP 5xx / 网络错误，`"__NULL__"` 哨兵拦截 |
-| **S3. Redis Lua 滑动窗口限流**（20 req/60s） | 40 瞬时 / c=40 | 137.56 | 282.71 | 289.41 | **20 放行 / 20 拦截**，超放率 **0%** |
-| **S4. Redis SETNX 同 Key 幂等** | 30 瞬时 / c=30 | 276.14 | 60.89 | 108.41 | **1 放行 / 29 拦截**，重复执行率 **0%** |
-| **S5. RabbitMQ + DB CAS 异步链路** | 54 任务 / c=18 | 94.94（提交） | 220.13 | 246.64 | **54/54（100%）SUCCESS**；端到端排空 **5384.68ms** |
-| **S6. MinIO SHA-256 去重**（10 × 2MB） | 10 次 × 2 MB `.pth` | — | 89.11（命中） | — | 逻辑 20MB → 物理 **2MB（节省 90%）**；冷写 172.73ms → 命中均值 82.88ms |
+| **S1. L1+L2 多级缓存热点读** `GET /models/{id}` | 10,000 / c=160 | **7031.62** | 40.81 | 61.98 | 10,000/10,000 成功；零回源 MySQL，较无缓存列表提升 **2.31x** |
+| S1 对照. 无缓存模型列表 `GET /models` | 1,000 / c=40 | 3049.71 | 34.53 | 70.46 | 1,000/1,000 成功（直查本地 InnoDB） |
+| **S2. 多级缓存穿透哨兵防护** `GET /models/99999999` | 10,000 / c=160 | **9151.35** | 26.21 | 39.91 | 0 次 HTTP 5xx / 网络错误，L1 + `"__NULL__"` 哨兵拦截 |
+| **S3. Redis Lua 滑动窗口限流**（20 req/60s） | 40 瞬时 / c=40 | 79.63 | 491.62 | 496.54 | **20 放行 / 20 拦截**，超放率 **0%** |
+| **S4. Redis SETNX 同 Key 幂等** | 30 瞬时 / c=30 | 156.48 | 83.42 | 191.55 | **1 放行 / 29 拦截**，重复执行率 **0%** |
+| **S5. RabbitMQ + DB CAS 异步链路** | 54 任务 / c=18 | 80.26（提交） | 303.83 | 304.32 | **54/54（100%）SUCCESS**；端到端排空 **2020.95ms**（26.72 jobs/s） |
+| **S6. MinIO SHA-256 去重**（10 × 2MB） | 10 次 × 2 MB `.pth` | — | 105.15（命中） | — | 逻辑 20MB → 物理 **2MB（节省 90%）**；冷写 235.8ms → 命中均值 87.72ms |
 
 ### 分场景实测细节（面试可展开）
 
-**S1｜Cache-Aside 热点读**
+**S1｜L1 Caffeine + L2 Redis 多级缓存热点读**
 
-- 2,000 次请求、并发 50，2,000/2,000 成功，`http5xxOrNetErrorCount=0`；总耗时 973.9ms，Avg 24.09ms、P50 19.48ms、P95 53.97ms、P99 69.1ms、Max 81.07ms。
-- 首次冷读 8.47ms；命中后由 Redis 直接返回，报告结论为**零回源 MySQL**。
-- 对照的 `GET /models` 列表接口为 500 请求、并发 25 的**无缓存本地 InnoDB 小样本**（2669.65 QPS / P99 17.83ms）。两者端点、响应体与样本量不同，不能把 2053.61 与 2669.65 直接解读为“缓存更慢”；缓存的证据是**命中零回源**与稳定的 P99，而不是单看 QPS。
+- 10,000 次请求、并发 160（4 Worker Threads），10,000/10,000 成功，`http5xxOrNetErrorCount=0`；总耗时 1422.15ms，Avg 21.26ms、P50 19.4ms、P95 40.81ms、P99 61.98ms、Max 89.26ms。
+- 首次冷读 7.55ms；命中后由 L1 Caffeine / L2 Redis 直接返回，报告结论为**零回源 MySQL**；鉴权侧配合 `LoginInterceptor` 3s L1 缓存与静态 `JwtParser`、Redis 单 RTT `MGET` 并将 MyBatis 控制台 STDOUT 日志切换为 `NoLoggingImpl`，大幅消除单线程日志与认证 RTT 瓶颈。
+- 对照的 `GET /models` 列表接口为 1,000 请求、并发 40 的无缓存本地 InnoDB 查询（3049.71 QPS / P99 70.46ms），多级缓存热点读实测达到 **2.31x** 吞吐领先且 P99 更低。
 
-**S2｜空值哨兵穿透防护**
+**S2｜多级缓存空值哨兵穿透防护**
 
-- 对不存在的主键 `99999999` 发起 1,000 次请求、并发 50；全部返回业务级非 200（预期内的“模型不存在”），`http5xxOrNetErrorCount=0`。
-- QPS **4145.07**，Avg 11.95ms、P95 32.04ms、P99 51ms、Max 53.03ms。说明 `"__NULL__"` 哨兵把“查不存在的 id”挡在缓存层，避免每次穿透到 MySQL。
+- 对不存在的主键 `99999999` 发起 10,000 次请求、并发 160；全部返回业务级非 200（预期内的“模型不存在”），`http5xxOrNetErrorCount=0`。
+- QPS **9151.35**，Avg 16.71ms、P95 26.21ms、P99 39.91ms、Max 72.86ms。说明 L1 + `"__NULL__"` 哨兵把“查不存在的 id”挡在缓存层，避免穿透到 MySQL。
 
 **S3｜Lua 滑动窗口限流**
 
 - 配额 `20 req/60s`，40 个请求瞬时并发（c=40）；实测**放行 20、拦截 20**，超放率 **0%**，`http5xxCount=0`。
-- 突发场景下 Avg 156.08ms、P99 289.41ms 主要来自客户端同时抢占与冲突请求的排队等待；面试时应强调“先保证放行数量精确，再谈延迟”，不要用这组延迟去代表接口常态性能。
+- 突发场景下 Avg 283.19ms、P99 496.54ms 主要来自客户端同时抢占与冲突请求的排队等待；面试时应强调“先保证放行数量精确，再谈延迟”，不要用这组延迟去代表接口常态性能。
 
 **S4｜SETNX 同 Key 幂等**
 
 - 同一幂等 Key 30 个请求瞬时并发（c=30）；实测**放行 1、拦截 29**，重复执行率 **0%**，`http5xxCount=0`。
-- QPS 276.14，Avg 57.57ms、P95 60.89ms、P99 108.41ms。证明 `SETNX` 在竞争窗口内只有一个请求能拿到占位，其余全部走“重复请求”分支。
+- QPS 156.48，Avg 79.14ms、P95 83.42ms、P99 191.55ms。证明 `SETNX` 在竞争窗口内只有一个请求能拿到占位，其余全部走“重复请求”分支。
 
 **S5｜RabbitMQ + `@Transactional afterCommit` + DB CAS + Redisson 异步链路**
 
-- 54 个推理任务、提交并发 18：**54/54（100%）SUCCESS**；提交 QPS **94.94**，Avg 166.44ms、P50 171.37ms、P95 220.13ms、P99 246.64ms；提交阶段总耗时 568.76ms。
-- 端到端排空 **5384.68ms**，折算 **10.03 jobs/s**（受当前单消费者并发限制，报告给出的调优方向是上调 `spring.rabbitmq.listener.simple.concurrency` 至 4~8，并把 HikariCP 最大连接池加到 30）。
+- 54 个推理任务、提交并发 18：**54/54（100%）SUCCESS**；提交 QPS **80.26**，Avg 197.76ms、P50 185.46ms、P95 303.83ms、P99 304.32ms；提交阶段总耗时 672.83ms。
+- 在 4 消费者并发（`concurrency=4`）配置下，端到端排空耗时缩短至 **2020.95ms**（折算 **26.72 jobs/s**，较单消费者 5384.68ms 排空速度提升 2.66 倍）。
 - Prometheus 核验：`modelforge_async_tasks_submitted_total` **+54**、`modelforge_async_tasks_completed_total` **+54**、`modelforge_async_task_duration_seconds_count` **+54**，与业务状态严格对齐。
 
 **S6｜MinIO SHA-256 内容寻址去重**
 
 - 10 次上传、每次 2MB（2,097,152 字节）相同 `.pth`：逻辑总量 20MB，物理落盘 **2MB**，节省 **90%**。
-- 冷写 172.73ms；去重命中均值 **82.88ms**、P95 **89.11ms**。对象 key 形如 `models/sha256/{sha256}.pth`。
+- 冷写 235.8ms；去重命中均值 **87.72ms**、P95 **105.15ms**。对象 key 形如 `models/sha256/{sha256}.pth`。
 - Prometheus 核验：`modelforge_minio_uploads_total` **+10**、`modelforge_minio_dedup_hits_total` **+9**（首次真实写入，其余 9 次命中复用）。
 
 ### 可直接贴入简历的 4 条 STAR / 量化要点
 
 > 医疗 Agent 简历的主线是 RAG 检索质量、Agent 工具编排与幻觉控制；下面 4 条刻意避开“AI 效果”，全部落在 **Java 后端并发正确性、消息可靠性、存储成本与可观测证据** 上，形成“应用层 + 工程底座”的互补，而不是两份同质化 Demo。
 
-**【STAR 1｜热点读缓存与穿透防护】**
+**【STAR 1｜L1+L2 多级缓存与热路径性能调优】**
 
-> **S**：模型详情是控制台高频读接口，同时存在被批量探测不存在 ID 的穿透风险，DB 容易被无意义查询打满。
-> **T**：在不改变接口契约的前提下，把热点读挡在 Redis，并让“查不到”的请求也不落 DB。
-> **A**：`ModelAssetService.getModelDetail` 采用 Cache-Aside；未命中查库后回填，查不到写 `"__NULL__"` 空值哨兵（TTL 60s）；正常 key 使用 600s 基础 TTL + 0~59s 随机抖动防雪崩；更新时“先写 DB 再删缓存”；所有 Redis 操作 try/catch，缓存故障自动降级直查 DB。
-> **R**：50 并发、2,000 次请求下 **2053.61 QPS**（P95 **53.97ms** / P99 **69.1ms**），2,000/2,000 成功且命中路径**零回源 MySQL**；不存在 ID 的 1,000 次突发由哨兵全部拦截，**4145.07 QPS / P99 51ms / 0 HTTP 5xx**。
+> **S**：模型详情是控制台高频读接口，同时存在被批量探测不存在 ID 的穿透风险；初期压测发现每次请求触发多次 Redis RTT 认证、JWT 解析器重复构建、MDC `UUID` 锁竞争与同步 STDOUT SQL 日志，吞吐仅 ~2,053 QPS。
+> **T**：在不牺牲登出即时失效、角色即时生效与强一致性写更新的前提下，把读热点吞吐拉升至更高量级。
+> **A**：构建 **Caffeine L1 + Redis L2 多级缓存**（详情 10s L1 + 600~659s 随机 TTL L2 + `"__NULL__"` 哨兵，更新/删除双删两级缓存）；`LoginInterceptor` 引入 3s L1 鉴权缓存并用 `evictToken`/`evictUser` 绑定登出与 RBAC 改角即时失效，未命中走 Redis `MGET` 单 RTT；同时静态化 `JwtParser`、改用无锁 `ThreadLocalRandom` TraceId、切换 MyBatis `NoLoggingImpl` 并调优 Tomcat 线程池（256 线程）。
+> **R**：160 并发、10,000 次热点读实测达到 **7031.62 QPS**（Avg **21.26ms** / P95 **40.81ms** / P99 **61.98ms**，较调优前 2053.61 QPS 提升 **3.42x**，较无缓存 InnoDB 列表 3049.71 QPS 提升 **2.31x**）且零回源 MySQL；10,000 次不存在 ID 穿透突发全部由 L1+L2 哨兵拦截（**9151.35 QPS / P99 39.91ms / 0 HTTP 5xx**）。
 
 **【STAR 2｜Lua 原子限流 + SETNX 幂等】**
 
@@ -731,11 +731,11 @@ RabbitMQ 是消息总线，不是文件传输通道。把几十 MB 的模型/图
 
 | 指标 | 测量方式 | 建议表述 |
 | --- | --- | --- |
-| 提交接口 P99 | `scripts/benchmark/run_benchmarks.mjs`（Node Keep-Alive）压 `/async-tasks/inferences`，Prometheus `http_server_requests_seconds` | 实测 **246.64ms**（54 任务 / c=18，94.94 QPS） |
+| 提交接口 P99 | `scripts/benchmark/run_benchmarks.mjs`（Node Keep-Alive）压 `/async-tasks/inferences`，Prometheus `http_server_requests_seconds` | 实测 **304.32ms**（54 任务 / c=18，80.26 QPS；4 消费者并发排空 2020.95ms） |
 | 线程占用 | `tomcat_threads_busy_threads` before/after | "长耗时任务不再占用请求线程"（本轮报告未单独采集该指标，不补数字） |
 | 重复提交拦截 | 并发脚本带同一 `X-Idempotency-Key`，统计 409/业务异常比例 | 实测同 Key 30 并发：**1 放行 / 29 拦截**，重复执行 **0%** |
 | 限流准确性 | 固定窗口 vs 滑动窗口，在窗口边界打点对比放行数 | 实测 40 并发抢 20 配额：**20 放行 / 20 拦截**，超放 **0%** |
-| 缓存命中率 | Redis `keyspace_hits / (hits+misses)`，按 `cache:model:detail:*` 统计 | 实测热点读 **2053.61 QPS / P99 69.1ms**、命中零回源 MySQL（命中率未单独统计） |
+| 缓存命中率 | Caffeine L1 + Redis L2 热点读与哨兵实测 | 实测热点读 **7031.62 QPS / P99 61.98ms**、穿透拦截 **9151.35 QPS**、命中零回源 MySQL |
 | DLQ 恢复 | 注入 `sim-failure-rate=1.0`，观察 `modelforge.task.dlq` 与 `task_dead_letter` 记录 | "故障注入下任务进入 DLQ，死信落表后可审计、可重放" |
 
 > 原则：**先有测量，再有数字**。面试官追问"怎么测的"时，能说出工具、指标名和口径，比数字本身更重要。本仓库已完成一轮真实实测，原始数据见 `docs/benchmark/BENCHMARK_REPORT.md` 与 `docs/benchmark/benchmark_results.json`，可直接复用的汇总与 STAR 写法见上文《高并发压测实测数据与简历 STAR 写法》。

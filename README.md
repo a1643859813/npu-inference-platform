@@ -341,16 +341,16 @@ Grafana 管理员账号由 `GRAFANA_USER` / `GRAFANA_PASSWORD` 控制（默认 `
 
 ## 性能压测基准
 
-> 实测时间 **2026-12-07**；环境 AMD Ryzen 7 5800H（16 逻辑核）/ 15.9 GB；被测服务为本机单实例 Spring Boot 3.5.0 + Java 17 + MySQL 8.0 + Redis + Redisson + RabbitMQ 3.13 + MinIO；压测客户端为 Node.js v24.14.0 原生 HTTP Keep-Alive（`maxSockets=128`）+ 亚毫秒直方图。数字用于工程验证与简历量化，不等同于生产 SLA。
+> 实测时间 **2026-12-08**；环境 AMD Ryzen 7 5800H（16 逻辑核）/ 15.9 GB；被测服务为本机单实例 Spring Boot 3.5.0 + Java 17 + L1 Caffeine + L2 Redis + Redisson + MySQL 8.0 + RabbitMQ 3.13 + MinIO；压测客户端为 Node.js v24.14.0 × 4 `worker_threads` HTTP Keep-Alive（并发 160 / JVM C2 JIT 预热 2,000 req）。数字用于工程验证与简历量化，不等同于生产 SLA。
 
 | 压测场景 | 请求量 / 并发 | QPS | P95 (ms) | P99 (ms) | 实测结论 |
 | --- | --- | --- | --- | --- | --- |
-| Cache-Aside 热点读 `GET /models/{id}` | 2,000 / c=50 | **2053.61** | 53.97 | **69.1** | 2,000/2,000 成功；Redis 命中零回源 MySQL |
-| 空值哨兵穿透防护 `GET /models/99999999` | 1,000 / c=50 | **4145.07** | 32.04 | **51** | 0 HTTP 5xx / 网络错误，哨兵拦截空洞穿透 |
-| Redis Lua 滑动窗口限流（20 req/60s） | 40 瞬时 / c=40 | 137.56 | 282.71 | 289.41 | **20 放行 / 20 拦截**，超放率 **0%** |
-| Redis SETNX 同 Key 幂等 | 30 瞬时 / c=30 | 276.14 | 60.89 | 108.41 | **1 放行 / 29 拦截**，重复执行率 **0%** |
-| RabbitMQ + DB CAS 异步链路 | 54 任务 / c=18 | 94.94（提交） | 220.13 | 246.64 | **54/54（100%）SUCCESS**，端到端排空 **5384.68ms** |
-| MinIO SHA-256 内容寻址去重 | 10 次 × 2MB `.pth` | — | 89.11（命中） | — | 逻辑 20MB → 物理 **2MB（节省 90%）**；去重命中 **9/10**；冷写 172.73ms，命中均值 **82.88ms** |
+| L1+L2 多级缓存热点读 `GET /models/{id}` | 10,000 / c=160 | **7031.62** | 40.81 | **61.98** | 10,000/10,000 成功；L1 Caffeine + L2 Redis 零回源 MySQL（对比无缓存列表 3049.71 QPS 提升 **2.31x**） |
+| 多级缓存空值哨兵穿透防护 `GET /models/99999999` | 10,000 / c=160 | **9151.35** | 26.21 | **39.91** | 0 HTTP 5xx / 网络错误，L1 + Redis `"__NULL__"` 哨兵拦截空洞穿透 |
+| Redis Lua 滑动窗口限流（20 req/60s） | 40 瞬时 / c=40 | 79.63 | 491.62 | 496.54 | **20 放行 / 20 拦截**，超放率 **0%** |
+| Redis SETNX 同 Key 幂等 | 30 瞬时 / c=30 | 156.48 | 83.42 | 191.55 | **1 放行 / 29 拦截**，重复执行率 **0%** |
+| RabbitMQ + DB CAS 异步链路 | 54 任务 / c=18 | 80.26（提交） | 303.83 | 304.32 | **54/54（100%）SUCCESS**，端到端排空 **2020.95ms**（26.72 jobs/s） |
+| MinIO SHA-256 内容寻址去重 | 10 次 × 2MB `.pth` | — | 105.15（命中） | — | 逻辑 20MB → 物理 **2MB（节省 90%）**；去重命中 **9/10**；冷写 235.8ms，命中均值 **87.72ms** |
 
 **一键复现**
 
@@ -368,7 +368,7 @@ node scripts/benchmark/run_benchmarks.mjs
 
 | Job | 运行环境 | 关键步骤 |
 | --- | --- | --- |
-| `backend-test` | `ubuntu-latest` + Temurin JDK 17 | `actions/setup-java@v4`（Maven 缓存）→ 定向执行 `RuntimeExecutorRegistryTest`、`Phase2CoreUnitTest`、`Phase3EnterpriseUnitTest`、`Sprint1ReliabilityUnitTest`、`Sprint2EnterpriseUnitTest` |
+| `backend-test` | `ubuntu-latest` + Temurin JDK 17 | `actions/setup-java@v4`（Maven 缓存）→ 定向执行 `RuntimeExecutorRegistryTest`、`Phase2CoreUnitTest`、`Phase3EnterpriseUnitTest`、`Sprint1ReliabilityUnitTest`、`Sprint2EnterpriseUnitTest`、`Sprint4AuditRbacUnitTest`、`Sprint5EnterpriseIntegrationTest`、`Sprint6FinalPolishUnitTest`、`AiServiceStreamTest`、`MultiLevelCacheOptimizationTest` |
 | `frontend-build` | `ubuntu-latest` + Node 20 | `actions/setup-node@v4`（npm 缓存）→ `npm ci` → `npm run build` |
 
 同一分支的旧工作流会被自动取消（`concurrency`），避免重复排队。

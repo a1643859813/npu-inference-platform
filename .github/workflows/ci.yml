@@ -26,7 +26,7 @@ jobs:
           cache: maven
 
       - name: Run unit tests
-        run: mvn -f npu-inference-platform-backend/pom.xml test "-Dtest=RuntimeExecutorRegistryTest,Phase2CoreUnitTest,Phase3EnterpriseUnitTest,Sprint1ReliabilityUnitTest,Sprint2EnterpriseUnitTest,Sprint4AuditRbacUnitTest,Sprint5EnterpriseIntegrationTest,Sprint6FinalPolishUnitTest"
+        run: mvn -f npu-inference-platform-backend/pom.xml test "-Dtest=RuntimeExecutorRegistryTest,Phase2CoreUnitTest,Phase3EnterpriseUnitTest,Sprint1ReliabilityUnitTest,Sprint2EnterpriseUnitTest,Sprint4AuditRbacUnitTest,Sprint5EnterpriseIntegrationTest,Sprint6FinalPolishUnitTest,AiServiceStreamTest,MultiLevelCacheOptimizationTest"
 
   frontend-build:
     name: Frontend Build

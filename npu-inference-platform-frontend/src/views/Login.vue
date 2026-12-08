@@ -58,9 +58,9 @@ import { ElMessage } from 'element-plus'
 import { Box, Cpu, Lock, Operation, User } from '@element-plus/icons-vue'
 
 const benchmarks = [
-  { value: '2053 QPS', label: 'Cache-Aside' },
+  { value: '7032 QPS', label: 'L1+L2 Cache-Aside' },
+  { value: '9151 QPS', label: 'Sentinel Guard' },
   { value: '90%', label: 'MinIO SHA-256 Dedup' },
-  { value: '0%', label: 'Lua Rate-Limit Overflow' },
   { value: '54/54', label: 'RabbitMQ CAS' }
 ]
 const accounts = [

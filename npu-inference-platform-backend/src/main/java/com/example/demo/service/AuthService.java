@@ -6,10 +6,12 @@ import com.example.demo.dto.LoginRequest;
 import com.example.demo.dto.RegisterRequest;
 import com.example.demo.entity.User;
 import com.example.demo.exception.BusinessException;
+import com.example.demo.interceptor.LoginInterceptor;
 import com.example.demo.mapper.UserMapper;
 import com.example.demo.util.JwtUtil;
 import com.example.demo.vo.LoginResponse;
 import com.example.demo.vo.UserProfileVO;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -28,9 +30,16 @@ public class AuthService {
 
     private final RedisService redisService;
 
+    private LoginInterceptor loginInterceptor;
+
     public AuthService(UserMapper userMapper, RedisService redisService) {
         this.userMapper = userMapper;
         this.redisService = redisService;
+    }
+
+    @Autowired(required = false)
+    public void setLoginInterceptor(LoginInterceptor loginInterceptor) {
+        this.loginInterceptor = loginInterceptor;
     }
 
     public User register(RegisterRequest request) {
@@ -131,6 +140,10 @@ public class AuthService {
     public void logout(String token) {
         if (token == null || token.isBlank()) {
             throw new BusinessException("token 不能为空");
+        }
+
+        if (loginInterceptor != null) {
+            loginInterceptor.evictToken(token);
         }
 
         try {

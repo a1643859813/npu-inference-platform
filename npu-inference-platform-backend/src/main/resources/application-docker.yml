@@ -1,6 +1,14 @@
 server:
   port: 8080
   shutdown: graceful
+  tomcat:
+    threads:
+      max: 256
+      min-spare: 32
+    accept-count: 512
+    max-connections: 10000
+    keep-alive-timeout: 30s
+    max-keep-alive-requests: -1
 
 spring:
   lifecycle:

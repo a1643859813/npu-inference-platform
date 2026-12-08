@@ -13,6 +13,8 @@ import com.example.demo.mapper.ModelVersionMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -20,6 +22,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
@@ -38,11 +41,16 @@ public class ModelAssetService {
     private static final String NULL_CACHE_SENTINEL = "__NULL__";
     private static final long NULL_CACHE_TTL_SECONDS = 60L;
     private static final long BASE_CACHE_TTL_SECONDS = 600L;
+    private static final long L1_DETAIL_TTL_SECONDS = 10L;
 
     private final ModelAssetMapper modelAssetMapper;
     private final ModelVersionMapper modelVersionMapper;
     private final StringRedisTemplate stringRedisTemplate;
     private final ObjectMapper objectMapper;
+    private final Cache<String, DetailCacheSlot> l1DetailCache = Caffeine.newBuilder()
+            .maximumSize(10_000)
+            .expireAfterWrite(L1_DETAIL_TTL_SECONDS, TimeUnit.SECONDS)
+            .build();
 
     public ModelAssetService(ModelAssetMapper modelAssetMapper,
                              ModelVersionMapper modelVersionMapper) {
@@ -108,7 +116,7 @@ public class ModelAssetService {
     }
 
     /**
-     * 查询模型详情（Cache-Aside + 空值防穿透 + 随机 TTL 防雪崩）。
+     * 查询模型详情（L1 Caffeine + L2 Redis Cache-Aside + 空值防穿透 + 随机 TTL 防雪崩）。
      */
     public ModelVO getModelDetail(Long userId, Long modelId) {
         checkUser(userId);
@@ -117,14 +125,25 @@ public class ModelAssetService {
         }
 
         String cacheKey = buildDetailCacheKey(userId, modelId);
+        DetailCacheSlot l1Slot = l1DetailCache.getIfPresent(cacheKey);
+        if (l1Slot != null) {
+            if (l1Slot.notFound()) {
+                throw new BusinessException("模型不存在");
+            }
+            return l1Slot.value();
+        }
+
         if (stringRedisTemplate != null) {
             try {
                 String cached = stringRedisTemplate.opsForValue().get(cacheKey);
                 if (NULL_CACHE_SENTINEL.equals(cached)) {
+                    l1DetailCache.put(cacheKey, new DetailCacheSlot(null, true));
                     throw new BusinessException("模型不存在");
                 }
                 if (cached != null && !cached.isBlank()) {
-                    return objectMapper.readValue(cached, ModelVO.class);
+                    ModelVO vo = objectMapper.readValue(cached, ModelVO.class);
+                    l1DetailCache.put(cacheKey, new DetailCacheSlot(vo, false));
+                    return vo;
                 }
             } catch (BusinessException e) {
                 throw e;
@@ -195,6 +214,7 @@ public class ModelAssetService {
     }
 
     private void cacheNullSentinel(String cacheKey) {
+        l1DetailCache.put(cacheKey, new DetailCacheSlot(null, true));
         if (stringRedisTemplate == null) {
             return;
         }
@@ -206,6 +226,7 @@ public class ModelAssetService {
     }
 
     private void cacheModelDetail(String cacheKey, ModelVO vo) {
+        l1DetailCache.put(cacheKey, new DetailCacheSlot(vo, false));
         if (stringRedisTemplate == null) {
             return;
         }
@@ -219,13 +240,18 @@ public class ModelAssetService {
     }
 
     private void evictDetailCache(Long userId, Long modelId) {
+        String cacheKey = buildDetailCacheKey(userId, modelId);
+        l1DetailCache.invalidate(cacheKey);
         if (stringRedisTemplate == null) {
             return;
         }
         try {
-            stringRedisTemplate.delete(buildDetailCacheKey(userId, modelId));
+            stringRedisTemplate.delete(cacheKey);
         } catch (Exception ignored) {
         }
+    }
+
+    private record DetailCacheSlot(ModelVO value, boolean notFound) {
     }
 
     /**

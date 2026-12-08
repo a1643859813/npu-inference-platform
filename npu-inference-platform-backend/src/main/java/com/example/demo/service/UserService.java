@@ -5,6 +5,7 @@ import com.example.demo.dto.UserCreateRequest;
 import com.example.demo.dto.UserUpdateRequest;
 import com.example.demo.entity.User;
 import com.example.demo.exception.BusinessException;
+import com.example.demo.interceptor.LoginInterceptor;
 import com.example.demo.mapper.UserMapper;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +28,7 @@ import java.util.List;
 public class UserService {
     private final UserMapper userMapper;
     private final RedisService redisService;
+    private LoginInterceptor loginInterceptor;
 
     /**
      * 构造方法注入 UserMapper。
@@ -45,6 +47,11 @@ public class UserService {
     public UserService(UserMapper userMapper, RedisService redisService) {
         this.userMapper = userMapper;
         this.redisService = redisService;
+    }
+
+    @Autowired(required = false)
+    public void setLoginInterceptor(LoginInterceptor loginInterceptor) {
+        this.loginInterceptor = loginInterceptor;
     }
 
     public User getUserById(Long id) {
@@ -130,6 +137,9 @@ public class UserService {
                 redisService.set("user:role:" + id, normalizedRole, 7200);
             } catch (Exception ignored) {
             }
+        }
+        if (loginInterceptor != null) {
+            loginInterceptor.evictUser(id);
         }
         return user;
     }

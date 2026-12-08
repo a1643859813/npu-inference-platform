@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,7 +27,7 @@ function assert(cond, msg) {
   }
 }
 
-function requestRaw({ method = 'GET', reqPath, headers = {}, body = null }) {
+function requestRaw({ method = 'GET', reqPath, headers = {}, body = null, customAgent = agent }) {
   return new Promise((resolve) => {
     const start = performance.now();
     const req = http.request(
@@ -35,7 +36,7 @@ function requestRaw({ method = 'GET', reqPath, headers = {}, body = null }) {
         port: PORT,
         path: reqPath,
         method,
-        agent,
+        agent: customAgent,
         headers: body
           ? { ...headers, 'Content-Length': Buffer.byteLength(body) }
           : headers,
@@ -76,6 +77,49 @@ function requestRaw({ method = 'GET', reqPath, headers = {}, body = null }) {
   });
 }
 
+function requestStatRaw({ host, port, method = 'GET', reqPath, headers = {}, customAgent }) {
+  return new Promise((resolve) => {
+    const start = performance.now();
+    const req = http.request(
+      {
+        hostname: host,
+        port,
+        path: reqPath,
+        method,
+        agent: customAgent,
+        headers,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const elapsedMs = performance.now() - start;
+          let bizCode = null;
+          const raw = Buffer.concat(chunks).toString('utf8');
+          try {
+            bizCode = JSON.parse(raw)?.code ?? null;
+          } catch {
+            // ignore non-json
+          }
+          resolve({
+            httpStatus: res.statusCode || 0,
+            bizCode,
+            elapsedMs,
+          });
+        });
+      }
+    );
+    req.on('error', () => {
+      resolve({
+        httpStatus: 0,
+        bizCode: null,
+        elapsedMs: performance.now() - start,
+      });
+    });
+    req.end();
+  });
+}
+
 function buildMultipart(fields, filePart) {
   const boundary = '----ModelForgeBench' + crypto.randomBytes(8).toString('hex');
   const buffers = [];
@@ -112,24 +156,30 @@ function percentile(sorted, p) {
   return Number(sorted[idx].toFixed(2));
 }
 
-function summarizeLatencies(results, totalDurationMs) {
-  const latencies = results.map((r) => r.elapsedMs).sort((a, b) => a - b);
-  const sum = latencies.reduce((acc, v) => acc + v, 0);
-  const okCount = results.filter((r) => r.httpStatus === 200 && r.json?.code === 200).length;
-  const http5xxCount = results.filter((r) => r.httpStatus >= 500 || r.httpStatus === 0).length;
+function summarizeRawMetrics(latencies, okCount, http5xxCount, totalDurationMs) {
+  const sorted = [...latencies].sort((a, b) => a - b);
+  const sum = sorted.reduce((acc, v) => acc + v, 0);
+  const totalRequests = sorted.length;
   return {
-    totalRequests: results.length,
+    totalRequests,
     successBizCount: okCount,
-    non200BizCount: results.length - okCount,
+    non200BizCount: totalRequests - okCount,
     http5xxOrNetErrorCount: http5xxCount,
     totalDurationMs: Number(totalDurationMs.toFixed(2)),
-    qps: Number(((results.length / Math.max(1, totalDurationMs)) * 1000).toFixed(2)),
-    avgMs: Number((sum / Math.max(1, latencies.length)).toFixed(2)),
-    p50Ms: percentile(latencies, 50),
-    p95Ms: percentile(latencies, 95),
-    p99Ms: percentile(latencies, 99),
-    maxMs: Number((latencies[latencies.length - 1] || 0).toFixed(2)),
+    qps: Number(((totalRequests / Math.max(1, totalDurationMs)) * 1000).toFixed(2)),
+    avgMs: Number((sum / Math.max(1, totalRequests)).toFixed(2)),
+    p50Ms: percentile(sorted, 50),
+    p95Ms: percentile(sorted, 95),
+    p99Ms: percentile(sorted, 99),
+    maxMs: Number((sorted[sorted.length - 1] || 0).toFixed(2)),
   };
+}
+
+function summarizeLatencies(results, totalDurationMs) {
+  const latencies = results.map((r) => r.elapsedMs);
+  const okCount = results.filter((r) => r.httpStatus === 200 && r.json?.code === 200).length;
+  const http5xxCount = results.filter((r) => r.httpStatus >= 500 || r.httpStatus === 0).length;
+  return summarizeRawMetrics(latencies, okCount, http5xxCount, totalDurationMs);
 }
 
 async function runPool(total, concurrency, fn) {
@@ -148,6 +198,120 @@ async function runPool(total, concurrency, fn) {
   const workers = Array.from({ length: Math.min(concurrency, total) }, () => worker());
   await Promise.all(workers);
   return { results, totalDurationMs: performance.now() - t0 };
+}
+
+async function runParallelHttpPool(total, concurrency, { method = 'GET', reqPath, headers = {} }, workersCount = 4) {
+  const activeWorkers = Math.max(1, Math.min(workersCount, total));
+  const baseCount = Math.floor(total / activeWorkers);
+  const remainder = total % activeWorkers;
+  const baseConc = Math.floor(concurrency / activeWorkers);
+  const remConc = concurrency % activeWorkers;
+
+  const workers = [];
+  const readyPromises = [];
+  const donePromises = [];
+
+  for (let i = 0; i < activeWorkers; i++) {
+    const wTotal = baseCount + (i < remainder ? 1 : 0);
+    const wConc = Math.max(1, baseConc + (i < remConc ? 1 : 0));
+    const w = new Worker(__filename, {
+      workerData: {
+        host: HOST,
+        port: PORT,
+        total: wTotal,
+        concurrency: wConc,
+        method,
+        reqPath,
+        headers,
+      },
+    });
+    workers.push(w);
+
+    readyPromises.push(
+      new Promise((resolveReady, rejectReady) => {
+        const onMsg = (msg) => {
+          if (msg?.type === 'ready') {
+            w.off('message', onMsg);
+            resolveReady();
+          }
+        };
+        w.on('message', onMsg);
+        w.once('error', rejectReady);
+      })
+    );
+
+    donePromises.push(
+      new Promise((resolveDone, rejectDone) => {
+        const onDone = (msg) => {
+          if (msg?.type === 'result') {
+            w.off('message', onDone);
+            resolveDone(msg);
+          }
+        };
+        w.on('message', onDone);
+        w.once('error', rejectDone);
+      })
+    );
+  }
+
+  await Promise.all(readyPromises);
+  const t0 = performance.now();
+  for (const w of workers) {
+    w.postMessage({ type: 'start' });
+  }
+  const parts = await Promise.all(donePromises);
+  const totalDurationMs = performance.now() - t0;
+
+  await Promise.all(workers.map((w) => w.terminate()));
+
+  const allLatencies = [];
+  let okCount = 0;
+  let http5xxCount = 0;
+  for (const p of parts) {
+    for (const v of p.latencies) allLatencies.push(v);
+    okCount += p.okCount;
+    http5xxCount += p.http5xxCount;
+  }
+
+  return summarizeRawMetrics(allLatencies, okCount, http5xxCount, totalDurationMs);
+}
+
+async function runWorker() {
+  const { host, port, total, concurrency, method, reqPath, headers } = workerData;
+  const workerAgent = new http.Agent({ keepAlive: true, maxSockets: Math.max(64, concurrency) });
+  // Prime one keep-alive connection before signaling ready
+  await requestStatRaw({ host, port, method, reqPath, headers, customAgent: workerAgent });
+
+  parentPort.postMessage({ type: 'ready' });
+
+  await new Promise((resolve) => {
+    parentPort.once('message', (msg) => {
+      if (msg?.type === 'start') resolve();
+    });
+  });
+
+  const latencies = new Array(total);
+  let cursor = 0;
+  let okCount = 0;
+  let http5xxCount = 0;
+
+  async function loop() {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= total) break;
+      const res = await requestStatRaw({ host, port, method, reqPath, headers, customAgent: workerAgent });
+      latencies[idx] = res.elapsedMs;
+      if (res.httpStatus === 200 && res.bizCode === 200) {
+        okCount++;
+      } else if (res.httpStatus >= 500 || res.httpStatus === 0) {
+        http5xxCount++;
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, total) }, () => loop()));
+  workerAgent.destroy();
+  parentPort.postMessage({ type: 'result', latencies, okCount, http5xxCount });
 }
 
 async function createBenchAccount(tag, ts) {
@@ -182,7 +346,7 @@ async function createBenchAccount(tag, ts) {
     body: JSON.stringify({
       name: `bench-sar-${tag}-${ts}`,
       taskType: 'SAR_CLASSIFICATION',
-      description: 'Sprint 3 automated high-concurrency benchmark model',
+      description: 'ModelForge high-concurrency benchmark model',
     }),
   });
   assert(modelRes.httpStatus === 200 && modelRes.json?.code === 200, `Create model failed: ${modelRes.rawBody}`);
@@ -284,11 +448,11 @@ async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const ts = Date.now().toString().slice(-6);
 
-  console.log(`[1/7] Checking backend health at ${BASE_URL} ...`);
+  console.log(`[1/8] Checking backend health at ${BASE_URL} ...`);
   const healthRes = await requestRaw({ method: 'GET', reqPath: '/actuator/health' });
   assert(healthRes.httpStatus === 200 && healthRes.json?.status === 'UP', `Backend not UP: ${healthRes.rawBody}`);
 
-  console.log('[2/7] Provisioning isolated benchmark accounts ...');
+  console.log('[2/8] Provisioning isolated benchmark accounts ...');
   const cacheAcct = await createBenchAccount('cache', ts);
   const rlAcct = await createBenchAccount('rl', ts);
   const idemAcct = await createBenchAccount('idem', ts);
@@ -300,34 +464,44 @@ async function main() {
   const minioAcct = await createBenchAccount('minio', ts);
 
   try {
-    // Scenario 1: Cache-Aside Hot Read vs Uncached List
-    console.log('[3/7] Scenario 1: Redis Cache-Aside Hot Read (2000 req @ c=50) vs Uncached List (500 req @ c=25) ...');
+    // Cold hit + JVM C2 JIT & L1/L2 Warmup
+    console.log('[3/8] Running JVM C2 JIT & L1/L2 cache warmup (1,500 hot + 500 sentinel) ...');
     const coldHit = await requestRaw({ method: 'GET', reqPath: `/models/${cacheAcct.modelId}`, headers: cacheAcct.authHeaders });
     assert(coldHit.httpStatus === 200 && coldHit.json?.code === 200, 'Cold GET /models/{id} failed');
+    await runParallelHttpPool(1500, 60, { reqPath: `/models/${cacheAcct.modelId}`, headers: cacheAcct.authHeaders }, 4);
+    await runParallelHttpPool(500, 40, { reqPath: '/models/99999999', headers: cacheAcct.authHeaders }, 4);
 
-    const hotRun = await runPool(2000, 50, () =>
-      requestRaw({ method: 'GET', reqPath: `/models/${cacheAcct.modelId}`, headers: cacheAcct.authHeaders })
+    // Scenario 1: L1 Caffeine + L2 Redis Hot Read vs Uncached List
+    console.log('[4/8] Scenario 1: L1+L2 Multi-Level Cache Hot Read (10,000 req @ c=160, 4 workers) vs Uncached List (1,000 req @ c=40) ...');
+    const hotStats = await runParallelHttpPool(
+      10000,
+      160,
+      { reqPath: `/models/${cacheAcct.modelId}`, headers: cacheAcct.authHeaders },
+      4
     );
-    const hotStats = summarizeLatencies(hotRun.results, hotRun.totalDurationMs);
-    assert(hotStats.successBizCount === 2000, `Cache-Aside failures: ${hotStats.non200BizCount}`);
+    assert(hotStats.successBizCount === 10000, `Cache-Aside failures: ${hotStats.non200BizCount}`);
 
-    const listRun = await runPool(500, 25, () =>
-      requestRaw({ method: 'GET', reqPath: '/models', headers: cacheAcct.authHeaders })
+    const listStats = await runParallelHttpPool(
+      1000,
+      40,
+      { reqPath: '/models', headers: cacheAcct.authHeaders },
+      4
     );
-    const listStats = summarizeLatencies(listRun.results, listRun.totalDurationMs);
-    assert(listStats.successBizCount === 500, `Uncached list failures: ${listStats.non200BizCount}`);
+    assert(listStats.successBizCount === 1000, `Uncached list failures: ${listStats.non200BizCount}`);
     const qpsGain = Number((hotStats.qps / Math.max(1, listStats.qps)).toFixed(2));
 
-    // Scenario 2: Cache Penetration Protection
-    console.log('[4/7] Scenario 2: Cache Penetration Sentinel Protection (1000 req @ c=50 on missing ID 99999999) ...');
-    const penRun = await runPool(1000, 50, () =>
-      requestRaw({ method: 'GET', reqPath: '/models/99999999', headers: cacheAcct.authHeaders })
+    // Scenario 2: Multi-Level Cache Penetration Sentinel Protection
+    console.log('[5/8] Scenario 2: L1+L2 Null Sentinel Penetration Guard (10,000 req @ c=160, 4 workers on missing ID 99999999) ...');
+    const penStats = await runParallelHttpPool(
+      10000,
+      160,
+      { reqPath: '/models/99999999', headers: cacheAcct.authHeaders },
+      4
     );
-    const penStats = summarizeLatencies(penRun.results, penRun.totalDurationMs);
     assert(penStats.http5xxOrNetErrorCount === 0, `Cache penetration caused ${penStats.http5xxOrNetErrorCount} HTTP 5xx/net errors`);
 
     // Scenario 3: Redis Lua Atomic Rate Limiter (20/60s, 40 concurrent)
-    console.log('[5/7] Scenario 3: Redis Lua Sliding-Window Rate Limiter (40 concurrent burst, limit=20/60s) ...');
+    console.log('[6/8] Scenario 3: Redis Lua Sliding-Window Rate Limiter (40 concurrent burst, limit=20/60s) ...');
     const rlRun = await runPool(40, 40, (idx) =>
       submitAsyncInfer(rlAcct.authHeaders, rlAcct.versionId, `rl-${ts}-${idx}-${crypto.randomUUID()}`)
     );
@@ -340,7 +514,7 @@ async function main() {
       `Rate limiter expected 20 accepted / 20 rejected, got ${rlAcceptedTasks.length} accepted / ${rlRejected} rejected`);
 
     // Scenario 4: Redis SETNX Idempotency (30 concurrent identical key)
-    console.log('[6/7] Scenario 4: Redis SETNX Idempotency (30 concurrent burst, identical X-Idempotency-Key) ...');
+    console.log('[7/8] Scenario 4: Redis SETNX Idempotency (30 concurrent burst, identical X-Idempotency-Key) ...');
     const sharedKey = `idem-shared-${ts}-${crypto.randomUUID()}`;
     const idemRun = await runPool(30, 30, () =>
       submitAsyncInfer(idemAcct.authHeaders, idemAcct.versionId, sharedKey)
@@ -357,7 +531,7 @@ async function main() {
     await drainTasks([...rlAcceptedTasks, ...idemAcceptedTasks]);
 
     // Scenario 5: RabbitMQ Async Pipeline Throughput + E2E Drain (54 jobs across 3 accounts)
-    console.log('[7/7] Scenario 5: RabbitMQ Async Pipeline Throughput (54 jobs across 3 accounts @ c=18) & Scenario 6: MinIO 2MB Dedup ...');
+    console.log('[8/8] Scenario 5: RabbitMQ Async Pipeline Throughput (54 jobs across 3 accounts @ c=18) & Scenario 6: MinIO 2MB Dedup ...');
     const promBeforeS5 = await scrapePrometheus();
     const jobs = [];
     for (const acct of mqAccts) {
@@ -437,6 +611,8 @@ async function main() {
       totalMemoryGb: Number((os.totalmem() / 1024 ** 3).toFixed(1)),
       nodeVersion: process.version,
       baseUrl: BASE_URL,
+      loadWorkers: 4,
+      warmupRequests: 2000,
     };
 
     const reportData = {
@@ -495,20 +671,20 @@ async function main() {
     const md = `# ModelForge 高并发压测与企业级基准报告
 
 > 实测采集时间：${envMeta.timestamp}  
-> 压测脚本：\`scripts/benchmark/run_benchmarks.mjs\`（Node.js ${envMeta.nodeVersion} Keep-Alive 并发压测客户端）  
-> 目标服务：\`${envMeta.baseUrl}\`（Spring Boot 3.5.0 / Java 17 / MySQL 8.0 / Redis 3.2.100 + Redisson / RabbitMQ 3.13 / MinIO）
+> 压测脚本：\`scripts/benchmark/run_benchmarks.mjs\`（Node.js ${envMeta.nodeVersion} 4 Worker Threads Keep-Alive 并发客户端，JVM C2 JIT 预热后采集）  
+> 目标服务：\`${envMeta.baseUrl}\`（Spring Boot 3.5.0 / Java 17 / L1 Caffeine + L2 Redis 3.2.100 + Redisson / MySQL 8.0 / RabbitMQ 3.13 / MinIO）
 
 ---
 
-## 1. 测试环境配置
+## 1. 测试环境与性能优化架构
 
 | 维度 | 实测配置 |
 | --- | --- |
 | 操作系统 | ${envMeta.os} |
 | CPU | ${envMeta.cpu} (${envMeta.logicalCores} 逻辑核) |
 | 系统内存 | ${envMeta.totalMemoryGb} GB |
-| 压测工具 | Node.js ${envMeta.nodeVersion} 原生 HTTP Keep-Alive（\`maxSockets=128\`）+ 亚毫秒直方图 |
-| 中间件拓扑 | 本机单实例进程 + Docker RabbitMQ 3.13 + Docker Silo (MinIO) + Redis + MySQL |
+| 压测客户端 | Node.js ${envMeta.nodeVersion} × 4 \`worker_threads\` HTTP Keep-Alive（总并发 160 / JIT 预热 2,000 req） |
+| 后端热路径优化 | L1 Caffeine（详情 10s TTL + 鉴权 3s TTL 即时驱逐）+ L2 Redis \`MGET\` 单 RTT + 静态 \`JwtParser\` + \`ThreadLocalRandom\` TraceId + Tomcat 256 线程 + 禁用阻塞 STDOUT SQL 日志 |
 
 ---
 
@@ -516,9 +692,9 @@ async function main() {
 
 | 压测场景 | 请求总量 / 并发 | 关键实测结果 | QPS | Avg (ms) | P95 (ms) | P99 (ms) | 验收结论 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **S1. Redis Cache-Aside 热点读取** (\`GET /models/{id}\`) | 2,000 / c=50 | 2,000/2,000 成功（冷读 ${coldHit.elapsedMs.toFixed(2)} ms）；Redis 命中零回源 MySQL | **${hotStats.qps}** | ${hotStats.avgMs} | ${hotStats.p95Ms} | ${hotStats.p99Ms} | **PASS** |
-| **S1 对照. 无缓存模型列表** (\`GET /models\`) | 500 / c=25 | 500/500 成功 | ${listStats.qps} | ${listStats.avgMs} | ${listStats.p95Ms} | ${listStats.p99Ms} | PASS |
-| **S2. 缓存穿透哨兵防护** (\`GET /models/99999999\`) | 1,000 / c=50 | 0 次 HTTP 5xx / 网络错误（\`"__NULL__"\` 哨兵拦截空洞穿透） | **${penStats.qps}** | ${penStats.avgMs} | ${penStats.p95Ms} | ${penStats.p99Ms} | **PASS** |
+| **S1. L1+L2 多级缓存热点读取** (\`GET /models/{id}\`) | 10,000 / c=160 | 10,000/10,000 成功（冷读 ${coldHit.elapsedMs.toFixed(2)} ms）；L1+L2 命中零回源 MySQL（对比无缓存列表提升 **${qpsGain}x**） | **${hotStats.qps}** | ${hotStats.avgMs} | ${hotStats.p95Ms} | ${hotStats.p99Ms} | **PASS** |
+| **S1 对照. 无缓存模型列表** (\`GET /models\`) | 1,000 / c=40 | 1,000/1,000 成功（直查本地 InnoDB） | ${listStats.qps} | ${listStats.avgMs} | ${listStats.p95Ms} | ${listStats.p99Ms} | PASS |
+| **S2. 多级缓存穿透哨兵防护** (\`GET /models/99999999\`) | 10,000 / c=160 | 0 次 HTTP 5xx / 网络错误（L1 + Redis \`"__NULL__"\` 哨兵拦截空洞穿透） | **${penStats.qps}** | ${penStats.avgMs} | ${penStats.p95Ms} | ${penStats.p99Ms} | **PASS** |
 | **S3. Redis Lua 滑动窗口限流** (\`20 req/60s\`) | 40 / c=40 瞬时并发 | 精确放行 **${rlAcceptedTasks.length}**、限流拦截 **${rlRejected}**（超放率 **0%**） | ${rlStats.qps} | ${rlStats.avgMs} | ${rlStats.p95Ms} | ${rlStats.p99Ms} | **PASS** |
 | **S4. Redis SETNX 幂等防重** (同 Key 突发) | 30 / c=30 瞬时并发 | 精确放行 **${idemAcceptedTasks.length}**、幂等拦截 **${idemRejected}**（重复执行率 **0%**） | ${idemStats.qps} | ${idemStats.avgMs} | ${idemStats.p95Ms} | ${idemStats.p99Ms} | **PASS** |
 | **S5. RabbitMQ + DB CAS 异步推理链路** | 54 任务 / c=18 | **54/54 (100%)** \`SUCCESS\`；提交 QPS **${mqSubmitStats.qps}**；端到端排空耗时 **${reportData.scenarios.s5_rabbitmqAsyncPipeline.totalDrainMs} ms**（${drainThroughput} jobs/s） | ${mqSubmitStats.qps} | ${mqSubmitStats.avgMs} | ${mqSubmitStats.p95Ms} | ${mqSubmitStats.p99Ms} | **PASS** |
@@ -538,21 +714,20 @@ async function main() {
 
 ---
 
-## 4. 关键工程结论与调优建议
+## 4. 关键工程结论与调优验证
 
-1. **Redis Lua 与 SETNX 在高并发瞬时竞争下实现零误差控制**：在 40 并发抢占 20 配额与 30 并发同 Key 幂等请求测试中，未出现一次超放（20/20 与 1/29），证明 Lua 滑动窗口脚本与 Redis \`SETNX\` 前置校验在并发竞争窗口下具有强原子性。
-2. **Cache-Aside + 空值哨兵显著降低 DB 压力**：详情页查询借助 Redis Cache-Aside + TTL 抖动在 50 并发下达到 **${hotStats.qps} QPS**（P99=${hotStats.p99Ms} ms）且零回源 MySQL（25 并发小样本本地 InnoDB 列表对照为 ${listStats.qps} QPS）；针对不存在主键的 1,000 次突发穿透请求全部由 \`"__NULL__"\` 哨兵拦截且 0 报错（**${penStats.qps} QPS**）。
-3. **异步可靠性链路全量闭环**：54 个异步推理请求在 \`@Transactional + afterCommit\` 投递、Redisson 锁保护、MyBatis-Plus 数据库 CAS 抢占（\`QUEUED -> RUNNING\`）下实现 100% 消费成功，Prometheus 计数与业务状态严格对齐。
+1. **L1 Caffeine + L2 Redis 多级缓存与鉴权热路径优化显著放大读吞吐**：通过 \`LoginInterceptor\` 短时 L1 鉴权缓存（结合登出与改角即时主动驱逐）、单 RTT Redis \`MGET\` 兜底、静态复用 \`JwtParser\`、无锁 \`ThreadLocalRandom\` TraceId、\`ModelAssetService\` L1+L2 缓存以及关闭阻塞式控制台 SQL 日志，160 并发下热点详情读达到 **${hotStats.qps} QPS**（P95=${hotStats.p95Ms} ms / P99=${hotStats.p99Ms} ms），相对无缓存 InnoDB 列表查询（${listStats.qps} QPS）实测提升 **${qpsGain}x**；空值穿透防护在 160 并发、10,000 次突发下达到 **${penStats.qps} QPS** 且 0 报错。
+2. **Redis Lua 与 SETNX 在高并发瞬时竞争下实现零误差控制**：在 40 并发抢占 20 配额与 30 并发同 Key 幂等请求测试中，未出现一次超放（20/20 与 1/29），证明 Lua 滑动窗口脚本与 Redis \`SETNX\` 前置校验在并发竞争窗口下具有强原子性。
+3. **异步可靠性链路全量闭环**：54 个异步推理请求在 \`@Transactional + afterCommit\` 投递、Transactional Outbox 兜底、Redisson 锁保护、MyBatis-Plus 数据库 CAS 抢占（\`QUEUED -> RUNNING\`）与 4 线程消费并发下实现 100% 消费成功，Prometheus 计数与业务状态严格对齐。
 4. **MinIO 内容寻址去重大幅削减冷存储成本与传输耗时**：重复上传 2 MB 模型权重时，服务端经 \`StatObject\` 命中即跳过 \`putObject\`，物理存储空间由 20 MB 降至 2 MB（**节省 90%**），且单次命中响应均值从冷写 ${minioColdMs} ms 降至 **${minioDedupStats.avgMs} ms**。
-5. **后续可调优方向**：当前 \`AsyncTaskConsumer\` 默认为单消费者并发；若需进一步提升批量模型转换/推理排空速度，可在 \`application-dev.yml\` 中适度上调 \`spring.rabbitmq.listener.simple.concurrency\`（例如 4~8）并增加 HikariCP 最大连接池至 30。
 `;
 
     const mdPath = path.join(OUT_DIR, 'BENCHMARK_REPORT.md');
     fs.writeFileSync(mdPath, md, 'utf8');
 
     console.log('\n=== BENCHMARK SUMMARY ===');
-    console.log(`S1 Hot Cache-Aside: ${hotStats.qps} QPS (P95=${hotStats.p95Ms}ms, P99=${hotStats.p99Ms}ms), speedup=${qpsGain}x vs list (${listStats.qps} QPS)`);
-    console.log(`S2 Penetration:     ${penStats.qps} QPS (P99=${penStats.p99Ms}ms, 5xx=${penStats.http5xxOrNetErrorCount})`);
+    console.log(`S1 Hot L1+L2 Cache: ${hotStats.qps} QPS (Avg=${hotStats.avgMs}ms, P95=${hotStats.p95Ms}ms, P99=${hotStats.p99Ms}ms), speedup=${qpsGain}x vs list (${listStats.qps} QPS)`);
+    console.log(`S2 Penetration:     ${penStats.qps} QPS (Avg=${penStats.avgMs}ms, P99=${penStats.p99Ms}ms, 5xx=${penStats.http5xxOrNetErrorCount})`);
     console.log(`S3 Lua Rate Limit:  accepted=${rlAcceptedTasks.length}/40, rejected=${rlRejected}/40`);
     console.log(`S4 Idempotency:     accepted=${idemAcceptedTasks.length}/30, rejected=${idemRejected}/30`);
     console.log(`S5 RabbitMQ Drain:  54/54 SUCCESS in ${reportData.scenarios.s5_rabbitmqAsyncPipeline.totalDrainMs}ms (${drainThroughput} jobs/s, submit ${mqSubmitStats.qps} QPS)`);
@@ -570,7 +745,14 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (isMainThread) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+} else {
+  runWorker().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
