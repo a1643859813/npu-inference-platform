@@ -305,6 +305,16 @@ public class RagService {
             return List.of();
         }
 
+        List<KnowledgeDocument> docs = documentMapper.selectList(
+                new LambdaQueryWrapper<KnowledgeDocument>().eq(KnowledgeDocument::getUserId, userId)
+        );
+        Map<Long, String> docTitleMap = new java.util.HashMap<>();
+        for (KnowledgeDocument doc : docs) {
+            if (doc.getId() != null && doc.getTitle() != null) {
+                docTitleMap.put(doc.getId(), doc.getTitle());
+            }
+        }
+
         /**
          * 3. 计算相似度、排序、取 topK。
          */
@@ -314,15 +324,9 @@ public class RagService {
 
                     double score = cosineSimilarity(questionVector, chunkVector);
 
-                    String title = "未知文档";
-
-                    if (chunk.getDocumentId() != null) {
-                        KnowledgeDocument document = documentMapper.selectById(chunk.getDocumentId());
-
-                        if (document != null && document.getTitle() != null) {
-                            title = document.getTitle();
-                        }
-                    }
+                    String title = chunk.getDocumentId() == null
+                            ? "未知文档"
+                            : docTitleMap.getOrDefault(chunk.getDocumentId(), "未知文档");
 
                     return new SourceVO(
                             chunk.getDocumentId(),

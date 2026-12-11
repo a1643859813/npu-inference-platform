@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 @Service
@@ -21,14 +22,8 @@ public class RagIndexService {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    /**
-     * 当前使用的 embedding 模型名。
-     *
-     * 例如：
-     * text-embedding-v4
-     */
-    @Value("${ai.bailian.embedding-model:text-embedding-v4}")
-    private String embeddingModel;
+    @Value("${ai.embedding.model:text-embedding-v4}")
+    private String embeddingModel = "text-embedding-v4";
 
     public RagIndexService(KnowledgeChunkMapper chunkMapper,
                            EmbeddingService embeddingService) {
@@ -51,32 +46,7 @@ public class RagIndexService {
         wrapper.eq(KnowledgeChunk::getUserId, userId);
 
         List<KnowledgeChunk> chunks = chunkMapper.selectList(wrapper);
-
-        if (chunks.isEmpty()) {
-            return 0;
-        }
-
-        int successCount = 0;
-
-        for (KnowledgeChunk chunk : chunks) {
-            if (chunk.getContent() == null || chunk.getContent().isBlank()) {
-                continue;
-            }
-
-            List<Double> vector = embeddingService.embed(chunk.getContent());
-
-            String embeddingJson = toJson(vector);
-
-            chunk.setEmbeddingJson(embeddingJson);
-            chunk.setEmbeddingModel(embeddingModel);
-            chunk.setEmbeddingUpdatedTime(LocalDateTime.now());
-
-            chunkMapper.updateById(chunk);
-
-            successCount++;
-        }
-
-        return successCount;
+        return reindexChunkList(chunks);
     }
 
     /**
@@ -97,25 +67,42 @@ public class RagIndexService {
                 .eq(KnowledgeChunk::getDocumentId, documentId);
 
         List<KnowledgeChunk> chunks = chunkMapper.selectList(wrapper);
+        return reindexChunkList(chunks);
+    }
 
-        int successCount = 0;
-
+    private int reindexChunkList(List<KnowledgeChunk> chunks) {
+        if (chunks == null || chunks.isEmpty()) {
+            return 0;
+        }
+        List<KnowledgeChunk> validChunks = new ArrayList<>();
+        List<String> contents = new ArrayList<>();
         for (KnowledgeChunk chunk : chunks) {
-            if (chunk.getContent() == null || chunk.getContent().isBlank()) {
-                continue;
+            if (chunk.getContent() != null && !chunk.getContent().isBlank()) {
+                validChunks.add(chunk);
+                contents.add(chunk.getContent());
             }
-
-            List<Double> vector = embeddingService.embed(chunk.getContent());
-
-            chunk.setEmbeddingJson(toJson(vector));
-            chunk.setEmbeddingModel(embeddingModel);
-            chunk.setEmbeddingUpdatedTime(LocalDateTime.now());
-
-            chunkMapper.updateById(chunk);
-
-            successCount++;
+        }
+        if (validChunks.isEmpty()) {
+            return 0;
         }
 
+        List<List<Double>> vectors = embeddingService.embedBatch(contents);
+        String activeModel = embeddingService.getActiveEmbeddingModelName();
+        if (activeModel == null || activeModel.isBlank()) {
+            activeModel = embeddingModel;
+        }
+        LocalDateTime now = LocalDateTime.now();
+
+        int successCount = 0;
+        int count = Math.min(validChunks.size(), vectors.size());
+        for (int i = 0; i < count; i++) {
+            KnowledgeChunk chunk = validChunks.get(i);
+            chunk.setEmbeddingJson(toJson(vectors.get(i)));
+            chunk.setEmbeddingModel(activeModel);
+            chunk.setEmbeddingUpdatedTime(now);
+            chunkMapper.updateById(chunk);
+            successCount++;
+        }
         return successCount;
     }
 

@@ -23,6 +23,7 @@ npu-inference-platform-backend/data/
 npu-inference-platform-backend/tmp/
 npu-inference-platform-backend/uploads/
 npu-inference-platform-backend/test.txt
+npu-inference-platform-backend/docs/knowledge_corpus/[0-9]*.md
 *.pid
 
 # Frontend dependencies and build output

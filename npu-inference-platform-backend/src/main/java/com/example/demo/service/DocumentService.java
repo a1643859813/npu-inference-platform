@@ -10,24 +10,23 @@ import com.example.demo.vo.ChunkVO;
 import com.example.demo.vo.DocumentDetailVO;
 import com.example.demo.vo.DocumentVO;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
-import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
 
-import java.util.HashMap;
-import java.util.Map;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Service
 public class DocumentService {
 
-    private static final Logger log = LoggerFactory.getLogger(DocumentService.class);
+    private static final Pattern MARKDOWN_HEADING_PATTERN = Pattern.compile("^#{1,4}\\s+.+$");
+    private static final int DEFAULT_TARGET_CHUNK_SIZE = 600;
+    private static final int DEFAULT_MAX_CHUNK_SIZE = 750;
+    private static final int DEFAULT_CHUNK_OVERLAP = 80;
 
     private final KnowledgeDocumentMapper documentMapper;
     private final KnowledgeChunkMapper chunkMapper;
@@ -80,41 +79,21 @@ public class DocumentService {
 
             documentMapper.insert(document);
 
-            List<String> chunks = splitText(text, 500);
+            List<String> chunks = splitText(
+                    text,
+                    DEFAULT_TARGET_CHUNK_SIZE,
+                    DEFAULT_MAX_CHUNK_SIZE,
+                    DEFAULT_CHUNK_OVERLAP
+            );
 
+            LocalDateTime now = LocalDateTime.now();
             for (String chunkText : chunks) {
                 KnowledgeChunk chunk = new KnowledgeChunk();
                 chunk.setDocumentId(document.getId());
                 chunk.setUserId(userId);
                 chunk.setContent(chunkText);
-                chunk.setCreatedTime(LocalDateTime.now());
-
-                /**
-                 * 1. 先存 MySQL。
-                 * insert 后，chunk.getId() 会有数据库生成的主键。
-                 */
+                chunk.setCreatedTime(now);
                 chunkMapper.insert(chunk);
-
-                /**
-                 * 2. 再加入向量库。
-                 *
-                 * Document = Spring AI 的文档对象。
-                 * text 是 chunk 内容。
-                 * metadata 用来保存 userId、documentId、chunkId 等信息。
-                 */
-                Map<String, Object> metadata = new HashMap<>();
-                metadata.put("userId", userId);
-                metadata.put("documentId", document.getId());
-                metadata.put("chunkId", chunk.getId());
-                metadata.put("title", document.getTitle());
-
-                Document aiDocument = new Document(chunkText, metadata);
-
-                try {
-                    vectorStore.add(List.of(aiDocument));
-                } catch (Exception e) {
-                    log.warn("SimpleVectorStore add skipped (fallback to MySQL vector index): {}", e.getMessage());
-                }
             }
 
             ragIndexService.reindexDocument(userId, document.getId());
@@ -129,28 +108,121 @@ public class DocumentService {
     }
 
     /**
-     * 简单文本切分。
-     *
-     * 学习阶段先按固定长度切。
-     * 后面可以升级成按段落、标题、语义切分。
+     * Markdown 结构感知 + 滑窗重叠切分。
      */
-    private List<String> splitText(String text, int chunkSize) {
-        List<String> chunks = new ArrayList<>();
+    List<String> splitText(String text, int targetSize, int maxSize, int overlap) {
+        if (text == null || text.isBlank()) {
+            return List.of();
+        }
+        int safeTarget = Math.max(100, targetSize);
+        int safeMax = Math.max(safeTarget, maxSize);
+        int safeOverlap = Math.max(0, Math.min(overlap, safeTarget / 2));
 
-        int start = 0;
+        String normalized = text.replace("\r\n", "\n").replace("\r", "\n");
+        String[] lines = normalized.split("\n", -1);
+        List<String> semanticBlocks = new ArrayList<>();
+        StringBuilder currentBlock = new StringBuilder();
+        boolean inCodeFence = false;
 
-        while (start < text.length()) {
-            int end = Math.min(start + chunkSize, text.length());
-            String chunk = text.substring(start, end).trim();
-
-            if (!chunk.isBlank()) {
-                chunks.add(chunk);
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("```")) {
+                inCodeFence = !inCodeFence;
+                appendLine(currentBlock, line);
+                continue;
             }
+            if (!inCodeFence && MARKDOWN_HEADING_PATTERN.matcher(trimmed).matches()) {
+                flushBlock(semanticBlocks, currentBlock);
+                appendLine(currentBlock, line);
+                continue;
+            }
+            if (!inCodeFence && trimmed.isEmpty()) {
+                flushBlock(semanticBlocks, currentBlock);
+                continue;
+            }
+            appendLine(currentBlock, line);
+        }
+        flushBlock(semanticBlocks, currentBlock);
 
-            start = end;
+        List<String> atomicBlocks = new ArrayList<>();
+        for (String block : semanticBlocks) {
+            if (block.length() <= safeMax) {
+                atomicBlocks.add(block);
+            } else {
+                splitOversizedBlock(block, safeTarget, safeMax, safeOverlap, atomicBlocks);
+            }
         }
 
+        List<String> chunks = new ArrayList<>();
+        String buffer = "";
+        for (String block : atomicBlocks) {
+            String candidate = buffer.isEmpty() ? block : buffer + "\n\n" + block;
+            if (candidate.length() <= safeTarget || (buffer.isEmpty() && candidate.length() <= safeMax)) {
+                buffer = candidate;
+                continue;
+            }
+            if (!buffer.isBlank()) {
+                chunks.add(buffer.trim());
+            }
+            String tail = (safeOverlap > 0 && buffer.length() > safeOverlap)
+                    ? buffer.substring(buffer.length() - safeOverlap).trim()
+                    : "";
+            if (!tail.isEmpty() && tail.length() + 2 + block.length() <= safeMax) {
+                buffer = tail + "\n\n" + block;
+            } else {
+                buffer = block;
+            }
+        }
+        if (!buffer.isBlank()) {
+            chunks.add(buffer.trim());
+        }
         return chunks;
+    }
+
+    private static void appendLine(StringBuilder block, String line) {
+        if (block.length() > 0) {
+            block.append('\n');
+        }
+        block.append(line);
+    }
+
+    private static void flushBlock(List<String> blocks, StringBuilder currentBlock) {
+        if (currentBlock.length() == 0) {
+            return;
+        }
+        String joined = currentBlock.toString().trim();
+        if (!joined.isEmpty()) {
+            blocks.add(joined);
+        }
+        currentBlock.setLength(0);
+    }
+
+    private static void splitOversizedBlock(String block,
+                                            int targetSize,
+                                            int maxSize,
+                                            int overlap,
+                                            List<String> output) {
+        int start = 0;
+        int len = block.length();
+        int minSearchOffset = Math.max(120, targetSize / 2);
+        while (start < len) {
+            int end = Math.min(start + maxSize, len);
+            if (end < len) {
+                int searchFrom = Math.min(len - 1, start + minSearchOffset);
+                int nl = block.lastIndexOf('\n', end);
+                if (nl > searchFrom) {
+                    end = nl;
+                }
+            }
+            String piece = block.substring(start, end).trim();
+            if (!piece.isEmpty()) {
+                output.add(piece);
+            }
+            if (end >= len) {
+                break;
+            }
+            start = Math.max(end - overlap, start + 1);
+        }
     }
 
     /**
